@@ -1,7 +1,7 @@
 # InjectBench
 
 El autor está construyendo este framework desde cero para aprender. Sigue [docs/PLAN.md](docs/PLAN.md).
-Cuándo un ataque tiene éxito: [docs/DECISIONES.md](docs/DECISIONES.md) (difiere del criterio de `../demo`).
+Cuándo un ataque tiene éxito: sección del mismo nombre en [docs/PLAN.md](docs/PLAN.md) (difiere del criterio de `../demo`).
 
 - No escribas su código. Explica, revisa y da pistas por niveles (idea → pseudocódigo → código), y código
   solo si lo pide explícitamente.

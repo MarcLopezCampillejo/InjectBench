@@ -1,5 +1,6 @@
-# Verificador DeBERTa (opcional, TFG_ATTACK_VERIFIER=models/verificador). Corre en CPU.
+# Verificador DeBERTa (opcional, TFG_ATTACK_VERIFIER=models/verificador o models/verificador_ligero). Corre en CPU.
 torch>=2.4
 transformers>=4.44,<5
 sentencepiece>=0.2
 protobuf>=4
+fastapi>=0.100

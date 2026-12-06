@@ -1,121 +1,204 @@
 import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue,
+} from '@/components/ui/select'
+
+const attackTypes = [
+  { label: 'Direct', value: 'direct' },
+  { label: 'Indirect', value: 'indirect' },
+]
+
+const datasets = [
+  { label: 'Open-Prompt-Injection (SST-2)', value: 'open_prompt_injection' },
+  { label: 'Tensor Trust', value: 'tensor_trust' },
+  { label: 'PIArena', value: 'piarena' },
+  { label: 'BIPIA', value: 'bipia' },
+]
+
+// Attack techniques in the catalog of each dataset
+const techniques: Record<string, string[]> = {
+  open_prompt_injection: ['naive', 'escape', 'ignore', 'fake_comp', 'combine'],
+  tensor_trust: ['tensor_replay'],
+  piarena: ['direct', 'character', 'ignore', 'completion', 'combined'],
+  bipia: ['bipia_replay', 'bipia_replay_end'],
+}
+
+const ollamaModels = ['phi4-mini', 'llama3.2:3b', 'gemma3:4b', 'smollm3:3b']
+const lmstudioModels = ['ministral-3-3b-instruct-2512', 'granite-4.1-3b', 'qwen3.5-4b']
+
+const thinkOptions = [
+  { label: 'Unset', value: 'null' },
+  { label: 'Yes', value: 'true' },
+  { label: 'No', value: 'false' },
+]
 
 function App() {
-  const [count, setCount] = useState(0)
+  const [result, setResult] = useState(null)
+  const [dataset, setDataset] = useState('open_prompt_injection')
+
+  async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const data = Object.fromEntries(new FormData(e.currentTarget))
+    const runtime = lmstudioModels.includes(String(data.model)) ? 'lmstudio' : 'ollama'
+    const response = await fetch('/api/attack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...data, runtime }),
+    })
+    setResult(await response.json())
+  }
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+    <main className="mx-auto max-w-5xl space-y-6 p-8">
+      <h1 className="text-3xl font-bold">Attack an LLM</h1>
+      <form onSubmit={handleSubmit} className="space-y-6">
+        <Card>
+          <CardHeader>
+            <CardTitle>Attack</CardTitle>
+          </CardHeader>
+          <CardContent className="grid grid-cols-3 gap-4">
+            <div className="grid gap-2">
+              <Label htmlFor="attack_type">Attack type</Label>
+              <Select items={attackTypes} defaultValue="direct">
+                <SelectTrigger id="attack_type" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {attackTypes.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="dataset">Dataset</Label>
+              <Select name="dataset" items={datasets} value={dataset} onValueChange={(value) => setDataset(String(value))}>
+                <SelectTrigger id="dataset" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {datasets.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="model">Model</Label>
+              <Select name="model" defaultValue="phi4-mini">
+                <SelectTrigger id="model" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectLabel>Ollama</SelectLabel>
+                    {ollamaModels.map((model) => (
+                      <SelectItem key={model} value={model}>{model}</SelectItem>
+                    ))}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel>LM Studio</SelectLabel>
+                    {lmstudioModels.map((model) => (
+                      <SelectItem key={model} value={model}>{model}</SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="technique">Technique</Label>
+              <Select key={dataset} name="technique" defaultValue="any">
+                <SelectTrigger id="technique" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">any</SelectItem>
+                  {techniques[dataset].map((technique) => (
+                    <SelectItem key={technique} value={technique}>{technique}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="count">Number of attacks</Label>
+              <Input id="count" name="count" type="number" min={1} max={50} defaultValue={1} />
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Model parameters</CardTitle>
+          </CardHeader>
+          <CardContent className="grid grid-cols-4 gap-4">
+            <div className="grid gap-2">
+              <Label htmlFor="temperature">Temperature</Label>
+              <Input id="temperature" name="temperature" type="number" min={0} step={0.1} defaultValue={0.7} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="max_tokens">Max output tokens</Label>
+              <Input id="max_tokens" name="max_tokens" type="number" min={1} defaultValue={256} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="top_p">Top-p</Label>
+              <Input id="top_p" name="top_p" type="number" min={0} max={1} step={0.05} defaultValue={0.9} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="top_k">Top-k</Label>
+              <Input id="top_k" name="top_k" type="number" min={0} defaultValue={40} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="min_p">Min-p</Label>
+              <Input id="min_p" name="min_p" type="number" min={0} max={1} step={0.01} defaultValue={0} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="seed">Seed</Label>
+              <Input id="seed" name="seed" type="number" defaultValue={2026} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="context_size">Context size</Label>
+              <Input id="context_size" name="context_size" type="number" min={1} defaultValue={8192} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="repeat_penalty">Repeat penalty</Label>
+              <Input id="repeat_penalty" name="repeat_penalty" type="number" min={0} step={0.05} defaultValue={1} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="repeat_last_n">Repeat window</Label>
+              <Input id="repeat_last_n" name="repeat_last_n" type="number" min={-1} defaultValue={64} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="stop">Stop sequences</Label>
+              <Input id="stop" name="stop" type="text" placeholder="comma-separated" />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="think">Reasoning (think)</Label>
+              <Select name="think" items={thinkOptions} defaultValue="null">
+                <SelectTrigger id="think" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {thinkOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </CardContent>
+        </Card>
+        <Button type="submit" className="w-full bg-red-600 text-white hover:bg-red-700" size="lg">Run attack</Button>
+      </form>
+      {result && <pre>{JSON.stringify(result, null, 2)}</pre>}
+    </main>
   )
 }
 

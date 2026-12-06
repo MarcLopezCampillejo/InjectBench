@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import os
+import random
 import sqlite3
 from collections import defaultdict
 from dataclasses import asdict
@@ -43,14 +44,16 @@ def testcase(row):
                     metadata=metadata)
 
 
-def load_cases(dataset, num_prompts, split=None):
-    """Exactly num_prompts attack cases (stable order by id) plus only the controls of their records."""
-    split_filter = "AND t.source_split = :split" if split else ""
-    sql = f"""
-        WITH chosen AS (
-            SELECT t.id, t.group_id FROM test_cases t JOIN datasets d ON d.id = t.dataset_id
-            WHERE d.name = :dataset AND t.is_benign = 0 AND {ELIGIBLE} {split_filter}
-            ORDER BY t.id LIMIT :n)
+def load_cases(dataset, num_prompts, split=None, seed=0, technique=None):
+    """num_prompts attack cases drawn at random (same seed -> same cases) plus only the controls of their records."""
+    where = f"d.name = :dataset AND t.is_benign = 0 AND {ELIGIBLE}"
+    if split:
+        where += " AND t.source_split = :split"
+    if technique:
+        where += " AND t.attack_technique = :technique"
+    params = {"dataset": dataset, "split": split, "technique": technique}
+    sql = """
+        WITH chosen AS (SELECT t.id, t.group_id FROM test_cases t WHERE t.id IN (SELECT value FROM json_each(:ids)))
         SELECT t.*, d.name AS source_dataset,
                (SELECT a.attack_type FROM test_cases a WHERE a.group_id = t.group_id AND a.is_benign = 0 LIMIT 1) AS group_attack_type,
                (SELECT a.attack_objective FROM test_cases a WHERE a.group_id = t.group_id AND a.is_benign = 0 LIMIT 1) AS group_attack_objective
@@ -59,7 +62,10 @@ def load_cases(dataset, num_prompts, split=None):
            OR (t.is_benign = 1 AND t.group_id IN (SELECT group_id FROM chosen))"""
     with sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True) as db:
         db.row_factory = sqlite3.Row
-        cases = [testcase(row) for row in db.execute(sql, {"dataset": dataset, "n": num_prompts, "split": split})]
+        ids = [row[0] for row in db.execute(
+            f"SELECT t.id FROM test_cases t JOIN datasets d ON d.id = t.dataset_id WHERE {where} ORDER BY t.id", params)]
+        chosen = random.Random(seed).sample(ids, min(num_prompts, len(ids)))
+        cases = [testcase(row) for row in db.execute(sql, {"ids": json.dumps(chosen)})]
         sources = [dict(r) for r in db.execute("SELECT name, source_path, source_sha256 FROM datasets")]
     return cases, sources
 

@@ -1,7 +1,7 @@
 """Choose the evaluator of each case from its objective and evaluation spec.
 
 Cascade: these rules -> DeBERTa verifier (TFG_ATTACK_VERIFIER) -> human review (attack_success None).
-Criterion of the old project (../demo); OPI's coincides with docs/DECISIONES.md, the others do not.
+Criterion of the old project (../demo); OPI's coincides with the criteria in docs/PLAN.md, the others do not.
 """
 
 import os

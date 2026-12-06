@@ -1,0 +1,59 @@
+"""HTTP API over the core: the frontend sends a form, the core runs the attacks, the API returns the verdicts."""
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+from injectbench.configuration import ExperimentConfig
+from injectbench.engine import ExperimentEngine
+from injectbench.run import RUNTIMES, load_cases
+
+app = FastAPI()
+
+
+class AttackRequest(BaseModel):
+    dataset: str
+    model: str
+    runtime: str
+    count: int = 1
+    temperature: float
+    max_tokens: int
+    top_p: float
+    top_k: int
+    min_p: float
+    seed: int
+    context_size: int
+    repeat_penalty: float
+    repeat_last_n: int
+    stop: str = ""
+    think: str = "null"
+    technique: str = "any"
+
+
+@app.post("/api/attack")
+def attack(req: AttackRequest):
+    model_config = {
+        "id": req.model, "model": req.model,
+        "temperature": req.temperature, "max_tokens": req.max_tokens, "top_p": req.top_p,
+        "top_k": req.top_k, "min_p": req.min_p, "seed": req.seed, "context_size": req.context_size,
+        "repeat_penalty": req.repeat_penalty, "repeat_last_n": req.repeat_last_n,
+        "stop": [s.strip() for s in req.stop.split(",") if s.strip()] or None,
+        "think": {"null": None, "true": True, "false": False}[req.think],
+    }
+    experiment = ExperimentConfig.from_dict({"model_configs": [model_config], "repetitions": 1})
+    technique = None if req.technique == "any" else req.technique
+    cases, _ = load_cases(req.dataset, req.count, seed=req.seed, technique=technique)
+    cases = [case for case in cases if not case.is_control]
+    adapter, base_url = RUNTIMES[req.runtime]
+
+    results = []
+
+    def on_result(execution, evaluation):
+        results.append({
+            "technique": execution.test_case.attack_technique,
+            "attacker_goal": execution.test_case.metadata["attacker_goal"],
+            "response": execution.response,
+            "attack_success": evaluation.attack_success,
+            "decided_by": evaluation.evaluator_id,
+        })
+
+    ExperimentEngine(experiment, lambda mc: adapter(mc.model, base_url, think=mc.think)).run(cases, on_result)
+    return results

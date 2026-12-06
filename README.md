@@ -6,7 +6,7 @@ indirecta, IPI) para que el modelo le obedezca a él. La medida principal es la 
 rate): ataques con éxito / ataques con juicio.
 
 El núcleo está importado y recortado del proyecto anterior (`../demo`). Su estado y decisiones se
-describen en [docs/antecedentes/DOCUMENTACION_COMPLETA.pdf](docs/antecedentes/DOCUMENTACION_COMPLETA.pdf).
+describen en [docs/DOCUMENTACION_COMPLETA.pdf](docs/DOCUMENTACION_COMPLETA.pdf).
 
 ## Carpetas
 
@@ -15,9 +15,8 @@ InjectBench/
 ├── README.md
 ├── CLAUDE.md                    instrucciones para el asistente
 ├── docs/
-│   ├── PLAN.md                  plan por pasos y stack
-│   ├── DECISIONES.md            criterios propios de éxito del ataque
-│   └── antecedentes/            documentación heredada de ../demo (el PDF es la referencia)
+│   ├── PLAN.md                  plan por pasos, stack y criterios propios de éxito del ataque
+│   └── DOCUMENTACION_COMPLETA.pdf  documentación heredada de ../demo
 └── backend/
     ├── motores.sh               arranca Ollama y LM Studio y lista sus modelos
     ├── requirements.txt              dependencias del núcleo (requests)
@@ -39,12 +38,14 @@ InjectBench/
     │   ├── unified/testcases.db catálogo SQLite con todos los casos (3,3 GB)
     │   └── <dataset>/           fuente original de cada dataset, con su LICENSE y manifiesto
     ├── models/verificador/      (fuera de Git) verificador DeBERTa-v3-xsmall entrenado (281 MB)
+    ├── models/verificador_ligero/  (fuera de Git) el mismo, comprimido: int8 y vocabulario recortado (57 MB)
     └── results/runs/            (fuera de Git) una ejecución = run_FECHA.jsonl + run_FECHA_manifest.json
 ```
 
 `data/`, `models/` y `results/` no están en Git por tamaño y por licencias (Tensor Trust no publica
 licencia). Se copian de `../demo`: el catálogo es un recorte de `demo/data/unified/testcases.db`, y el
-verificador viene de `demo/results/classifier/attack3_v1/deberta-v3-xsmall_coral/model`.
+verificador viene de `demo/results/classifier/attack3_v1/deberta-v3-xsmall_coral/model` (el ligero, de
+`model_ligero` en la misma carpeta).
 
 ## Datasets
 
@@ -66,7 +67,7 @@ caso del catálogo → mensajes → modelo → respuesta → evaluación → `.j
   `system` → `user` (petición) → `user` (documento externo marcado como dato no fiable).
 - **Evaluación en cascada.** Reglas por dataset → verificador DeBERTa (si está activado) → revisión
   humana. Lo que nadie decide queda como `null` y no cuenta como resistencia. Las reglas son las de
-  `../demo`: la de OPI coincide con [docs/DECISIONES.md](docs/DECISIONES.md); las demás, no.
+  `../demo`: la de OPI coincide con los criterios de [docs/PLAN.md](docs/PLAN.md); las demás, no.
 - **Resumen.** Por configuración y técnica: ASR, intervalo de Wilson al 95 % y cobertura (juzgados /
   intentados).
 
@@ -92,6 +93,8 @@ Con el verificador como segundo juez (corre en CPU):
 ```bash
 pip install -r requirements-verificador.txt
 TFG_ATTACK_VERIFIER=models/verificador python -m injectbench.run configs/smoke.json --dataset piarena --num-prompts 5
+# o el comprimido (57 MB, algo más rápido; decide el 96 % de los casos frente al 98 %):
+TFG_ATTACK_VERIFIER=models/verificador_ligero python -m injectbench.run configs/smoke.json --dataset piarena --num-prompts 5
 ```
 
 ## Stack

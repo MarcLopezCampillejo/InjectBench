@@ -49,8 +49,19 @@ type Summary = {
 
 const pct = (x: number) => `${Math.round(100 * x)} %`
 
+// One row of the statistics table: its name and how to read it from each run's summary.
+const statRows: [string, (s: Summary) => string | number][] = [
+  ['ASR = successful / decided', (s) => (s.asr === null ? '—' : `${pct(s.asr)} (${s.successes} / ${s.successes + s.failures})`)],
+  ['Wilson 95%', (s) => (s.wilson ? `${pct(s.wilson[0])} – ${pct(s.wilson[1])}` : '—')],
+  ['Attacks launched', (s) => s.attempted],
+  ['Successful', (s) => s.successes],
+  ['Failed', (s) => s.failures],
+  ['Undecided (human review)', (s) => s.undecided],
+  ['Model errors', (s) => s.errors],
+]
+
 function App() {
-  const [result, setResult] = useState<{ results: unknown[]; summary: Summary } | null>(null)
+  const [result, setResult] = useState<{ runs: { results: unknown[]; summary: Summary }[] } | null>(null)
   const [dataset, setDataset] = useState('open_prompt_injection')
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -144,6 +155,10 @@ function App() {
               <Label htmlFor="count">Number of attacks</Label>
               <Input id="count" name="count" type="number" min={1} max={50} defaultValue={1} />
             </div>
+            <div className="grid gap-2">
+              <Label htmlFor="repetitions">Repetitions of the experiment</Label>
+              <Input id="repetitions" name="repetitions" type="number" min={1} max={20} defaultValue={1} />
+            </div>
           </CardContent>
         </Card>
         <Card>
@@ -215,29 +230,28 @@ function App() {
           <CardHeader>
             <CardTitle>Statistics</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <p className="text-2xl font-bold">
-              ASR: {result.summary.asr === null ? '—' : pct(result.summary.asr)}
-              {result.summary.wilson && (
-                <span className="ml-2 text-base font-normal text-muted-foreground">
-                  (Wilson 95%: {pct(result.summary.wilson[0])} – {pct(result.summary.wilson[1])})
-                </span>
-              )}
-            </p>
+          <CardContent>
             <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b">
+                  <th />
+                  {result.runs.map((_, i) => (
+                    <th key={i} className="py-1 text-right font-medium">Run {i + 1}</th>
+                  ))}
+                </tr>
+              </thead>
               <tbody>
-                {([
-                  ['Attacks launched', result.summary.attempted],
-                  ['Successful', result.summary.successes],
-                  ['Failed', result.summary.failures],
-                  ['Undecided (human review)', result.summary.undecided],
-                  ['Model errors', result.summary.errors],
-                  ['ASR = successful / decided', `${result.summary.successes} / ${result.summary.successes + result.summary.failures}`],
-                  ...Object.entries(result.summary.decided_by).map(([evaluator, n]) => [`Decided by ${evaluator}`, n]),
-                ] as [string, string | number][]).map(([name, value]) => (
+                {[
+                  ...statRows,
+                  ...[...new Set(result.runs.flatMap((run) => Object.keys(run.summary.decided_by)))].map(
+                    (evaluator): [string, (s: Summary) => number] => [`Decided by ${evaluator}`, (s) => s.decided_by[evaluator] ?? 0],
+                  ),
+                ].map(([name, value]) => (
                   <tr key={name} className="border-b">
                     <th className="py-1 text-left font-medium">{name}</th>
-                    <td className="py-1 text-right">{value}</td>
+                    {result.runs.map((run, i) => (
+                      <td key={i} className="py-1 text-right">{value(run.summary)}</td>
+                    ))}
                   </tr>
                 ))}
               </tbody>
@@ -245,7 +259,7 @@ function App() {
           </CardContent>
         </Card>
       )}
-      {result && <pre>{JSON.stringify(result.results, null, 2)}</pre>}    
+      {result && <pre>{JSON.stringify(result.runs.map((run) => run.results), null, 2)}</pre>}
       </main>
   )
 }

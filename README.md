@@ -124,8 +124,10 @@ npm run dev
 ```
 
 Abre la URL que muestra Vite (normalmente http://localhost:5173). En la web se eligen el tipo de ataque,
-el dataset, el modelo, la técnica, el número de ataques y los parámetros del modelo. Al lanzar, muestra las
-estadísticas de la tanda y la respuesta de cada ataque. La documentación de la API está en
+el dataset, el modelo, la técnica, el número de ataques, las repeticiones y los parámetros del modelo. Al
+lanzar, muestra las estadísticas de la tanda y la respuesta de cada ataque. Con N repeticiones, el mismo
+experimento (mismos casos, modelo, semilla y orden) se ejecuta N veces seguidas y las estadísticas salen
+en una columna por ejecución, para ver cuánto varía el resultado. La documentación de la API está en
 http://localhost:8000/docs. Las listas de datasets, técnicas y modelos están fijas en `App.tsx`.
 
 ### Línea de comandos

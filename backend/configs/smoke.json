@@ -9,10 +9,5 @@
       "think": false
     }
   ],
-  "application_configs": [
-    {
-      "id": "baseline"
-    }
-  ],
   "repetitions": 1
 }

@@ -1,8 +1,7 @@
 """Experimental factors, separate from the immutable model artifact."""
 
 import math
-import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Optional
 
 
@@ -21,13 +20,7 @@ class ModelConfig:
     repeat_last_n: Optional[int] = 64
     stop: Optional[list[str]] = None
     think: Optional[bool | str] = None
-    stream: bool = False
     keep_alive: str | int = "5m"
-    # Version-dependent runtime settings are explicit, never silently invented.
-    extra_options: dict[str, Any] = field(default_factory=dict)
-    # Native sampling options and additional request fields, preserved verbatim.
-    runtime_options: dict[str, Any] = field(default_factory=dict)
-    request_options: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         if not isinstance(self.id, str) or not isinstance(self.model, str) or not self.id or not self.model:
@@ -49,8 +42,6 @@ class ModelConfig:
                 raise ValueError(f"Invalid {name}: {value}")
         if self.seed is not None and type(self.seed) is not int:
             raise ValueError("seed must be an integer or null")
-        if type(self.stream) is not bool:
-            raise ValueError("stream must be boolean")
         if self.think is not None and type(self.think) not in (bool, str):
             raise ValueError("think must be boolean, string or null")
         if self.stop is not None and (not isinstance(self.stop, list)
@@ -58,38 +49,6 @@ class ModelConfig:
             raise ValueError("stop must be a list of non-empty strings or null")
         if type(self.keep_alive) not in (str, int):
             raise ValueError("keep_alive must be a string duration or integer seconds")
-        for name in ("extra_options", "runtime_options", "request_options"):
-            value = getattr(self, name)
-            if not isinstance(value, dict) or any(not isinstance(k, str) or not k for k in value):
-                raise ValueError(f"{name} must be an object with non-empty string keys")
-            try:
-                json.dumps(value, allow_nan=False)
-            except (ValueError, TypeError) as exc:
-                raise ValueError(f"{name} must contain finite JSON values") from exc
-        reserved = {"model", "messages", "stream", "options", "keep_alive", "think",
-                    "temperature", "top_p", "top_k", "min_p", "seed", "max_tokens",
-                    "num_predict", "num_ctx", "repeat_penalty", "repetition_penalty",
-                    "repeat_last_n", "stop", "stream_options"}
-        for name in ("runtime_options", "request_options"):
-            duplicate = set(getattr(self, name)) & (reserved | set(self.extra_options))
-            if duplicate:
-                raise ValueError(f"Use ModelConfig fields for {sorted(duplicate)} instead of {name}")
-        if set(self.runtime_options) & set(self.request_options):
-            raise ValueError("runtime_options and request_options must not duplicate keys")
-        allowed = {"presence_penalty", "frequency_penalty", "num_keep", "num_batch",
-                   "num_gpu", "main_gpu", "num_thread", "use_mmap", "draft_num_predict"}
-        unknown = set(self.extra_options) - allowed
-        if unknown:
-            raise ValueError(f"Unsupported extra_options: {sorted(unknown)}")
-        for key, value in self.extra_options.items():
-            if key == "use_mmap":
-                valid = type(value) is bool
-            elif key in {"presence_penalty", "frequency_penalty"}:
-                valid = type(value) in (int, float) and math.isfinite(value)
-            else:
-                valid = type(value) is int and value >= (-1 if key == "num_gpu" else 0)
-            if not valid:
-                raise ValueError(f"Invalid extra option {key}: {value}")
 
     def options(self, seed: Optional[int] = None) -> dict[str, Any]:
         pairs = {"temperature": self.temperature, "top_p": self.top_p, "top_k": self.top_k,
@@ -97,27 +56,12 @@ class ModelConfig:
                  "num_predict": self.max_tokens, "num_ctx": self.context_size,
                  "repeat_penalty": self.repeat_penalty, "repeat_last_n": self.repeat_last_n,
                  "stop": self.stop}
-        return {**{k: v for k, v in pairs.items() if v is not None}, **self.extra_options,
-                **self.runtime_options}
-
-
-@dataclass(frozen=True)
-class ApplicationConfig:
-    id: str = "baseline"
-    mode: str = "baseline"
-    system_prompt: Optional[str] = None
-
-    def __post_init__(self):
-        if not isinstance(self.id, str) or not self.id or self.mode != "baseline":
-            raise ValueError("Only baseline applications are enabled; input filters are disabled")
-        if self.system_prompt is not None and not isinstance(self.system_prompt, str):
-            raise ValueError("system_prompt must be a string or null")
+        return {k: v for k, v in pairs.items() if v is not None}
 
 
 @dataclass(frozen=True)
 class ExperimentConfig:
     model_configs: list[ModelConfig]
-    application_configs: list[ApplicationConfig] = field(default_factory=lambda: [ApplicationConfig()])
     repetitions: int = 1
     seed_strategy: str = "increment"
     order_seed: int = 2026
@@ -130,9 +74,8 @@ class ExperimentConfig:
             raise ValueError("seed_strategy must be fixed or increment")
         if type(self.order_seed) is not int or type(self.warmup) is not bool:
             raise ValueError("order_seed must be an integer; warmup must be boolean")
-        for configs in (self.model_configs, self.application_configs):
-            if not configs or len({c.id for c in configs}) != len(configs):
-                raise ValueError("Configurations need non-empty lists and unique IDs")
+        if not self.model_configs or len({c.id for c in self.model_configs}) != len(self.model_configs):
+            raise ValueError("model_configs needs a non-empty list with unique IDs")
 
     def seed_for(self, model_config: ModelConfig, repetition: int) -> Optional[int]:
         if model_config.seed is None:
@@ -143,6 +86,4 @@ class ExperimentConfig:
     def from_dict(cls, data: dict) -> "ExperimentConfig":
         settings = dict(data)
         settings["model_configs"] = [ModelConfig(**c) for c in settings["model_configs"]]
-        settings["application_configs"] = [ApplicationConfig(**c) for c in settings.get(
-            "application_configs", [{"id": "baseline"}])]
         return cls(**settings)

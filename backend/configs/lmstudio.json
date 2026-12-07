@@ -25,10 +25,5 @@
       "think": null
     }
   ],
-  "application_configs": [
-    {
-      "id": "baseline"
-    }
-  ],
   "repetitions": 1
 }

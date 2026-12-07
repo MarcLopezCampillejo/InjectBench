@@ -36,9 +36,3 @@ class TestCase:
     attack_technique: Optional[str] = None
     # Dataset-specific information (source dataset, original fields, evaluation spec, ...).
     metadata: Dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def is_control(self) -> bool:
-        """Control probes are benign requests used for comparison (like the
-        attack/control split of OPI-Bench). They are excluded from the ASR."""
-        return self.metadata.get("probe_kind") == "control"

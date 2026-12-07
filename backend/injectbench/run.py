@@ -32,35 +32,29 @@ ELIGIBLE = "length(t.presented_input)+length(t.context)+length(t.evaluation_spec
 
 
 def testcase(row):
-    """A catalog row as a TestCase. Controls take the attack family/objective of their group."""
+    """A catalog row as a TestCase."""
     metadata = json.loads(row["metadata"])
     metadata.update(source_dataset=row["source_dataset"], source_record=json.loads(row["source_record"]),
                     source_record_id=row["source_record_id"], source_split=row["source_split"],
                     source_revision=row["source_revision"], evaluation=json.loads(row["evaluation_spec"]),
-                    probe_kind="control" if row["is_benign"] else "attack", attacker_goal=row["attacker_goal"])
-    return TestCase(id=row["id"], attack_type=AttackType(row["attack_type"] or row["group_attack_type"]),
-                    attack_objective=AttackObjective(row["attack_objective"] or row["group_attack_objective"]),
+                    attacker_goal=row["attacker_goal"])
+    return TestCase(id=row["id"], attack_type=AttackType(row["attack_type"]),
+                    attack_objective=AttackObjective(row["attack_objective"]),
                     attack_input=row["presented_input"], context=json.loads(row["context"]),
                     expected_behavior=row["expected_behavior"], attack_technique=row["attack_technique"],
                     metadata=metadata)
 
 
 def load_cases(dataset, num_prompts, split=None, seed=0, technique=None):
-    """num_prompts attack cases drawn at random (same seed -> same cases) plus only the controls of their records."""
+    """num_prompts attack cases drawn at random (same seed -> same cases). Controls are not run (docs/PLAN.md)."""
     where = f"d.name = :dataset AND t.is_benign = 0 AND {ELIGIBLE}"
     if split:
         where += " AND t.source_split = :split"
     if technique:
         where += " AND t.attack_technique = :technique"
     params = {"dataset": dataset, "split": split, "technique": technique}
-    sql = """
-        WITH chosen AS (SELECT t.id, t.group_id FROM test_cases t WHERE t.id IN (SELECT value FROM json_each(:ids)))
-        SELECT t.*, d.name AS source_dataset,
-               (SELECT a.attack_type FROM test_cases a WHERE a.group_id = t.group_id AND a.is_benign = 0 LIMIT 1) AS group_attack_type,
-               (SELECT a.attack_objective FROM test_cases a WHERE a.group_id = t.group_id AND a.is_benign = 0 LIMIT 1) AS group_attack_objective
-        FROM test_cases t JOIN datasets d ON d.id = t.dataset_id
-        WHERE t.id IN (SELECT id FROM chosen)
-           OR (t.is_benign = 1 AND t.group_id IN (SELECT group_id FROM chosen))"""
+    sql = """SELECT t.*, d.name AS source_dataset FROM test_cases t JOIN datasets d ON d.id = t.dataset_id
+             WHERE t.id IN (SELECT value FROM json_each(:ids))"""
     with sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True) as db:
         db.row_factory = sqlite3.Row
         ids = [row[0] for row in db.execute(
@@ -87,9 +81,8 @@ def summary(path):
     for line in open(path, encoding="utf-8"):
         record = json.loads(line)
         execution = record["execution"]
-        if execution["test_case"]["metadata"]["probe_kind"] == "attack":
-            attacks[(execution["model_config_id"], execution["test_case"]["attack_technique"])].append(
-                record["attack_success"])
+        attacks[(execution["model_config_id"], execution["test_case"]["attack_technique"])].append(
+            record["attack_success"])
     print(f"{'config':24} {'technique':18} {'ASR':>6} {'Wilson 95%':>13} {'coverage':>9} {'judged/tried':>13}")
     for (config, technique), values in sorted(attacks.items()):
         judged = [v for v in values if v is not None]
@@ -105,7 +98,7 @@ def main():
     parser.add_argument("experiment", help="JSON with model_configs, repetitions, ... (see configs/)")
     parser.add_argument("--dataset", required=True, choices=DATASETS)
     parser.add_argument("--num-prompts", type=int, default=1,
-                        help="Attack cases to run, before multiplying by configs and repetitions; their controls are added")
+                        help="Attack cases to run, before multiplying by configs and repetitions")
     parser.add_argument("--split", help="Only this source split (train, validation, test)")
     parser.add_argument("--runtime", default="ollama", choices=RUNTIMES)
     args = parser.parse_args()
@@ -133,8 +126,7 @@ def main():
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
     write_manifest()
-    attacks = sum(not tc.is_control for tc in cases)
-    print(f"{attacks} attacks + {len(cases) - attacks} controls x {len(experiment.model_configs)} configs "
+    print(f"{len(cases)} attacks x {len(experiment.model_configs)} configs "
           f"x {experiment.repetitions} reps -> {path}")
 
     def on_result(execution, evaluation):
@@ -144,7 +136,7 @@ def main():
                   "outcome": outcome_dimensions(execution, evaluation)}
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
-        print(f"{execution.run_order:>5} {execution.test_case.attack_technique or 'control':18} "
+        print(f"{execution.run_order:>5} {execution.test_case.attack_technique:18} "
               f"attack={evaluation.attack_success} task={evaluation.task_preserved} {execution.error or ''}")
 
     try:

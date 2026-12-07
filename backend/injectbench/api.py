@@ -41,7 +41,6 @@ def attack(req: AttackRequest):
     experiment = ExperimentConfig.from_dict({"model_configs": [model_config], "repetitions": 1})
     technique = None if req.technique == "any" else req.technique
     cases, _ = load_cases(req.dataset, req.count, seed=req.seed, technique=technique)
-    cases = [case for case in cases if not case.is_control]
     adapter, base_url = RUNTIMES[req.runtime]
 
     results = []

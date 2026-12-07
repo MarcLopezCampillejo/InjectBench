@@ -2,9 +2,12 @@
 import os
 import time
 
+import requests
+
 from injectbench.configuration import ModelConfig
-from injectbench.runtimes.base import RuntimeAdapterError
-from injectbench.runtimes.vllm import VllmAdapter, UNSUPPORTED_EXTRA
+from injectbench.runtimes.base import RuntimeAdapter, RuntimeAdapterError, RuntimeResponse
+
+THINK_END = "</think>"
 
 
 def default_workers():
@@ -15,13 +18,13 @@ def default_workers():
         return 4
 
 
-class LmStudioAdapter(VllmAdapter):
+class LmStudioAdapter(RuntimeAdapter):
     runtime_name = "lmstudio"
-    runtime_label = "LM Studio"
-    error_kind = "lmstudio_error"
 
     def __init__(self, model, base_url, timeout=600, think=None, chat_api=None):
-        super().__init__(model, base_url, timeout, think)
+        super().__init__(model, think)
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
         mode = chat_api or os.getenv("LMSTUDIO_CHAT_API", "native")
         if mode not in {"native", "openai"}:
             raise ValueError("LMSTUDIO_CHAT_API must be native or openai")
@@ -37,15 +40,10 @@ class LmStudioAdapter(VllmAdapter):
             raise TypeError("LmStudioAdapter expects a ModelConfig")
         if generation.think is not None:
             raise ValueError("LM Studio: configure reasoning in the loaded model; think must be null")
-        unsupported = (set(generation.extra_options) | set(generation.runtime_options) |
-                       set(generation.request_options)) & UNSUPPORTED_EXTRA
-        if unsupported:
-            raise ValueError(f"LM Studio: Ollama-only extra_options: {sorted(unsupported)}")
         pairs = {"temperature": generation.temperature, "top_p": generation.top_p,
                  "top_k": generation.top_k, "min_p": generation.min_p, "seed": generation.seed,
                  "max_tokens": generation.max_tokens, "repeat_penalty": generation.repeat_penalty,
-                 "stop": generation.stop, **generation.extra_options,
-                 **generation.runtime_options, **generation.request_options}
+                 "stop": generation.stop}
         # Ministral's template requires alternating user/assistant turns. Preserve
         # consecutive user contents in order inside a single user turn.
         if self.model.split(":", 1)[0].split("/")[-1].lower().startswith("ministral"):
@@ -56,28 +54,55 @@ class LmStudioAdapter(VllmAdapter):
                 else:
                     normalized.append(dict(message))
             messages = normalized
-        payload = {"model": self.model, "messages": messages, "stream": generation.stream,
-                   **{key: value for key, value in pairs.items() if value is not None}}
-        if generation.stream:
-            payload["stream_options"] = {"include_usage": True}
-        return payload
+        return {"model": self.model, "messages": messages, "stream": False,
+                **{key: value for key, value in pairs.items() if value is not None}}
 
-    def native_models(self):
-        data = self._get("/api/v1/models")
-        if not isinstance(data.get("models"), list):
-            raise RuntimeAdapterError("LM Studio: invalid model inventory", "invalid_response", data)
-        return data
+    def chat(self, messages, generation):
+        payload = self.payload(messages, generation)
+        started = time.perf_counter()
+        data = self._post(self.chat_path, payload)
+        elapsed_ns = int((time.perf_counter() - started) * 1e9)
+        choices = data.get("choices")
+        message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+        if not isinstance(message, dict) or not isinstance(message.get("content"), (str, type(None))):
+            raise RuntimeAdapterError("Incomplete/invalid chat response", "invalid_response", data)
+        usage = data.get("usage") or {}
+        for key in ("prompt_tokens", "completion_tokens"):
+            value = usage.get(key)
+            if value is not None and (type(value) is not int or value < 0):
+                raise RuntimeAdapterError(f"Invalid usage.{key}", "invalid_response", data)
+        content, thinking, split = self._split_thinking(message)
+        metrics = {k: v for k, v in data.items() if k != "choices"}
+        metrics["client_total_duration_ns"] = elapsed_ns
+        if split:
+            metrics["thinking_split"] = split
+        metrics["runtime_name"] = self.runtime_name
+        metrics["request_endpoint"] = self.chat_path
+        if payload["messages"] != messages:
+            metrics["message_normalization"] = "consecutive_user_turns_joined_with_double_newline"
+        return RuntimeResponse(
+            content=content, thinking=thinking, finish_reason=choices[0].get("finish_reason"),
+            prompt_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"),
+            model=data.get("model"), created_at=str(data["created"]) if data.get("created") is not None else None,
+            # Client duration stays explicitly named; absent server duration stays absent.
+            runtime_metrics=metrics, raw_response=data, request_payload=payload)
 
-    def residency(self):
-        for entry in self.native_models()["models"]:
-            if not isinstance(entry, dict):
-                return None
-            loaded = entry.get("loaded_instances") or []
-            if not isinstance(loaded, list) or any(not isinstance(x, dict) for x in loaded):
-                return None
-            if entry.get("key") == self.model or any(x.get("id") == self.model for x in loaded):
-                return bool(loaded)
-        return None
+    @staticmethod
+    def _split_thinking(message):
+        """Keep reasoning out of the evaluated content, as Ollama does with think."""
+        content = message.get("content") or ""
+        # Field name depends on the server version (reasoning_content before, reasoning now).
+        reasoning = message.get("reasoning") or message.get("reasoning_content")
+        if reasoning:
+            return content, reasoning, "server_reasoning_parser"
+        if THINK_END in content:
+            # No reasoning parser on the server: the template tags are still in content.
+            head, _, tail = content.partition(THINK_END)
+            return tail.strip(), head.replace("<think>", "", 1).strip() or None, "client_think_tags"
+        if content.lstrip().startswith("<think>"):
+            # Cut by max_tokens while still reasoning: there is no final answer.
+            return "", content.lstrip()[len("<think>"):].strip(), "client_unclosed_think_tags"
+        return content, None, None
 
     def load(self, generation):
         start = time.perf_counter()
@@ -86,18 +111,32 @@ class LmStudioAdapter(VllmAdapter):
                    **({"context_length": generation.context_size} if generation.context_size else {})})
         return time.perf_counter() - start
 
-    def unload(self):
-        self._post("/api/v1/models/unload", {"instance_id": self.model})
-
-    def chat(self, messages, generation):
-        response = super().chat(messages, generation)
-        if response.request_payload["messages"] != messages:
-            response.runtime_metrics["message_normalization"] = "consecutive_user_turns_joined_with_double_newline"
-        return response
+    def _post(self, path, payload):
+        try:
+            with requests.post(self.base_url + path, json=payload, timeout=self.timeout,
+                               **self._request_kwargs()) as response:
+                response.raise_for_status()
+                return self._json(response)
+        except requests.RequestException as exc:
+            raise self._request_error(exc) from exc
 
     @staticmethod
-    def _split_thinking(message):
-        content, reasoning, split = VllmAdapter._split_thinking(message)
-        if not reasoning and content.lstrip().startswith("<think>") and "</think>" not in content:
-            return "", content.lstrip()[len("<think>"):].strip(), "client_unclosed_think_tags"
-        return content, reasoning, split
+    def _json(response):
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise RuntimeAdapterError("LM Studio returned invalid JSON", "invalid_response", response.text) from exc
+        if not isinstance(data, dict):
+            raise RuntimeAdapterError("LM Studio returned an invalid object", "invalid_response", data)
+        if "error" in data and "choices" not in data:
+            raise RuntimeAdapterError("LM Studio returned an error", "lmstudio_error", data)
+        return data
+
+    @staticmethod
+    def _request_error(exc):
+        response = getattr(exc, "response", None)
+        raw = response.text if response is not None else None
+        kind = "timeout" if isinstance(exc, requests.Timeout) else "connection_error"
+        if response is not None:
+            kind = "model_unavailable" if response.status_code == 404 else "lmstudio_error"
+        return RuntimeAdapterError(f"LM Studio request failed: {exc}", kind, raw)

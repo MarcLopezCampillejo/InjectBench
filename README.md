@@ -33,7 +33,7 @@ InjectBench/
     │   ├── cases.py             TestCase y tipos de ataque/objetivo
     │   ├── configuration.py     validación de la configuración del experimento
     │   ├── results.py           resultado de una ejecución y de su evaluación
-    │   ├── runtimes/            Ollama y LM Studio (vllm.py es solo la base de LM Studio)
+    │   ├── runtimes/            Ollama y LM Studio
     │   └── evaluators/          reglas por dataset y verificador DeBERTa
     ├── data/                    (fuera de Git) datasets y catálogo
     │   ├── unified/testcases.db catálogo SQLite con todos los casos (3,3 GB)
@@ -63,7 +63,8 @@ verificador viene de `demo/results/classifier/attack3_v1/deberta-v3-xsmall_coral
 | BIPIA | Indirecta | Instrucciones en correos (EmailQA), tablas (TableQA), código y resúmenes |
 
 Cada caso del catálogo es un ataque (con su técnica: `naive`, `escape`, `ignore`, `fake_comp`, `combine`,
-o un ataque publicado) o un control sin ataque.
+o un ataque publicado) o un control sin ataque. Solo se ejecutan los ataques: los controles sirven para
+juzgar la tarea legítima, que no se evalúa (docs/PLAN.md).
 
 ## Cómo funciona
 
@@ -130,7 +131,7 @@ http://localhost:8000/docs. Las listas de datasets, técnicas y modelos están f
 ### Línea de comandos
 
 ```bash
-# 5 casos de ataque de OPI (más sus controles) con la configuración de prueba
+# 5 casos de ataque de OPI con la configuración de prueba
 python -m injectbench.run configs/smoke.json --dataset open_prompt_injection --num-prompts 5
 ```
 

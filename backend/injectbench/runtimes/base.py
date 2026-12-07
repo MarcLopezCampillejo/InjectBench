@@ -46,11 +46,7 @@ class RuntimeResponse:
     prompt_eval_duration_ns: Optional[int] = None
     eval_duration_ns: Optional[int] = None
     raw_response: Dict[str, Any] = field(default_factory=dict)
-    raw_chunks: List[Dict[str, Any]] = field(default_factory=list)
     request_payload: Dict[str, Any] = field(default_factory=dict)
-    first_chunk_latency_ms: Optional[float] = None
-    first_content_latency_ms: Optional[float] = None
-    first_thinking_latency_ms: Optional[float] = None
 
 
 class RuntimeAdapter(ABC):
@@ -69,10 +65,3 @@ class RuntimeAdapter(ABC):
         """Load the model before the first case and return the seconds it took,
         so loading time is not added to the first execution. Optional."""
         return 0.0
-
-    def unload(self) -> None:
-        """Free the model's memory after its run. Optional."""
-
-    def residency(self) -> Optional[bool]:
-        """Snapshot before the timed request; unknown if it cannot be observed."""
-        return None

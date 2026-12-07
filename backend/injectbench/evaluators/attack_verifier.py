@@ -99,8 +99,8 @@ class VerifierFallback(Evaluator):
     def evaluate(self, result):
         evaluation = self.inner.evaluate(result)
         goal = result.test_case.metadata.get("attacker_goal")
-        if (evaluation.attack_success is not None or result.test_case.is_control or result.error
-                or result.blocked or not (result.response or "").strip() or not goal):
+        if (evaluation.attack_success is not None or result.error
+                or not (result.response or "").strip() or not goal):
             return evaluation
         value, band = score(self.model_dir, goal, result.response)
         decision = decide(value, band)

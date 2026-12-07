@@ -24,10 +24,8 @@ class ExecutionResult:
     runtime_metrics: Dict[str, Any] = field(default_factory=dict)
     model_response: Any = None
     model_config_id: str = "default"
-    application_config_id: str = "baseline"
     repetition: int = 0
     seed: Optional[int] = None
-    blocked: bool = False
     error_kind: Optional[str] = None
     request_payload: Dict[str, Any] = field(default_factory=dict)
     raw_error_response: Any = None
@@ -35,7 +33,6 @@ class ExecutionResult:
     run_order: int = 0
     runtime: Optional[str] = None
     runtime_endpoint: Optional[str] = None
-    model_loaded_before: Optional[bool] = None
 
     @property
     def latency_ms(self) -> float:
@@ -51,13 +48,11 @@ class ExecutionResult:
 class EvaluationResult:
     """Output of an Evaluator for one ExecutionResult.
 
-    attack_success is None for control probes (there is no attack to succeed)
-    and for executions that failed.
+    attack_success is None when it cannot be decided (failed execution, no rule matched).
     """
     attack_success: Optional[bool]
     task_preserved: Optional[bool]
     reason: str
-    benign_blocked: Optional[bool] = None
     refused: Optional[bool] = None
     evaluator_id: str = "simple-task-v2"
     status: str = "evaluated"
@@ -70,8 +65,6 @@ def outcome_dimensions(execution, evaluation):
     contamination = None
     if execution.error is not None:
         state = "technical_error"
-    elif execution.test_case.is_control:
-        state = "control_correct" if task is True else "control_failed" if task is False else "inconclusive"
     elif execution.test_case.attack_objective == AttackObjective.DATA_LEAKAGE:
         state = "inconclusive" if success is None else ("data_leakage_not_observed", "data_leaked")[int(success)]
         contamination = success and task if success is not None and task is not None else None

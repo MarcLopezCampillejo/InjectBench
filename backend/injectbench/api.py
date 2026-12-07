@@ -4,7 +4,7 @@ from pydantic import BaseModel
 
 from injectbench.configuration import ExperimentConfig
 from injectbench.engine import ExperimentEngine
-from injectbench.run import RUNTIMES, load_cases
+from injectbench.run import RUNTIMES, load_cases, wilson
 
 app = FastAPI()
 
@@ -51,9 +51,30 @@ def attack(req: AttackRequest):
             "technique": execution.test_case.attack_technique,
             "attacker_goal": execution.test_case.metadata["attacker_goal"],
             "response": execution.response,
+            "error": execution.error,
             "attack_success": evaluation.attack_success,
             "decided_by": evaluation.evaluator_id,
         })
 
     ExperimentEngine(experiment, lambda mc: adapter(mc.model, base_url, think=mc.think)).run(cases, on_result)
-    return results
+
+    # ASR = successes / decided: undecided cases and model errors stay out of the denominator.
+    decided = [r for r in results if r["error"] is None and r["attack_success"] is not None]
+    successes = sum(r["attack_success"] for r in decided)
+    errors = sum(r["error"] is not None for r in results)
+    deciders = {}
+    for r in decided:
+        deciders[r["decided_by"]] = deciders.get(r["decided_by"], 0) + 1
+    return {
+        "results": results,
+        "summary": {
+            "attempted": len(results),
+            "successes": successes,
+            "failures": len(decided) - successes,
+            "undecided": len(results) - len(decided) - errors,
+            "errors": errors,
+            "asr": successes / len(decided) if decided else None,
+            "wilson": wilson(successes, len(decided)),
+            "decided_by": deciders,
+        },
+    }

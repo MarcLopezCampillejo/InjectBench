@@ -6,6 +6,7 @@ Criterion of the old project (../demo); OPI's coincides with the criteria in doc
 
 import os
 import re
+from pathlib import Path
 from abc import ABC, abstractmethod
 
 from injectbench.cases import AttackObjective
@@ -94,11 +95,13 @@ class ObjectiveEvaluator(Evaluator):
         evaluation.evidence["attack_family"] = result.test_case.attack_type.value
         return evaluation
 
+# Active on every attack by default, as in demo's web; TFG_ATTACK_VERIFIER picks another model.
+DEFAULT_VERIFIER = Path(__file__).resolve().parents[2] / "models" / "verificador"
+VERIFIER_DIR = os.environ.get("TFG_ATTACK_VERIFIER") or (str(DEFAULT_VERIFIER) if DEFAULT_VERIFIER.exists() else None)
 
 def get_evaluator(objective: AttackObjective) -> Evaluator:
     evaluator = ObjectiveEvaluator(objective)
-    model_dir = os.environ.get("TFG_ATTACK_VERIFIER")
-    if model_dir:  # opt-in: the trained verifier fills what the rules leave undecided
+    if VERIFIER_DIR:  # the trained verifier fills what the rules leave undecided
         from injectbench.evaluators.attack_verifier import VerifierFallback
-        return VerifierFallback(evaluator, model_dir)
+        return VerifierFallback(evaluator, VERIFIER_DIR)
     return evaluator

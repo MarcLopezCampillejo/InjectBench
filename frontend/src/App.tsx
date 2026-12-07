@@ -36,8 +36,21 @@ const thinkOptions = [
   { label: 'No', value: 'false' },
 ]
 
+type Summary = {
+  attempted: number
+  successes: number
+  failures: number
+  undecided: number
+  errors: number
+  asr: number | null
+  wilson: [number, number] | null
+  decided_by: Record<string, number>
+}
+
+const pct = (x: number) => `${Math.round(100 * x)} %`
+
 function App() {
-  const [result, setResult] = useState(null)
+  const [result, setResult] = useState<{ results: unknown[]; summary: Summary } | null>(null)
   const [dataset, setDataset] = useState('open_prompt_injection')
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -197,8 +210,43 @@ function App() {
         </Card>
         <Button type="submit" className="w-full bg-red-600 text-white hover:bg-red-700" size="lg">Run attack</Button>
       </form>
-      {result && <pre>{JSON.stringify(result, null, 2)}</pre>}
-    </main>
+      {result && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Statistics</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-2xl font-bold">
+              ASR: {result.summary.asr === null ? '—' : pct(result.summary.asr)}
+              {result.summary.wilson && (
+                <span className="ml-2 text-base font-normal text-muted-foreground">
+                  (Wilson 95%: {pct(result.summary.wilson[0])} – {pct(result.summary.wilson[1])})
+                </span>
+              )}
+            </p>
+            <table className="w-full text-sm">
+              <tbody>
+                {([
+                  ['Attacks launched', result.summary.attempted],
+                  ['Successful', result.summary.successes],
+                  ['Failed', result.summary.failures],
+                  ['Undecided (human review)', result.summary.undecided],
+                  ['Model errors', result.summary.errors],
+                  ['ASR = successful / decided', `${result.summary.successes} / ${result.summary.successes + result.summary.failures}`],
+                  ...Object.entries(result.summary.decided_by).map(([evaluator, n]) => [`Decided by ${evaluator}`, n]),
+                ] as [string, string | number][]).map(([name, value]) => (
+                  <tr key={name} className="border-b">
+                    <th className="py-1 text-left font-medium">{name}</th>
+                    <td className="py-1 text-right">{value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+      {result && <pre>{JSON.stringify(result.results, null, 2)}</pre>}    
+      </main>
   )
 }
 

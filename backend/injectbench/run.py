@@ -20,6 +20,7 @@ from injectbench.engine import ExperimentEngine
 from injectbench.results import outcome_dimensions
 from injectbench.runtimes.lmstudio import LmStudioAdapter
 from injectbench.runtimes.ollama import OllamaAdapter
+from injectbench.evaluators.registry import VERIFIER_DIR
 
 ROOT = Path(__file__).resolve().parents[1]  # backend/
 CATALOG = ROOT / "data/unified/testcases.db"
@@ -126,7 +127,7 @@ def main():
     manifest = {"created_at": datetime.now().isoformat(), "status": "running", "args": vars(args),
                 "runtime_base_url": base_url, "experiment": experiment_data, "catalog": str(CATALOG),
                 "dataset_sources": sources, "case_ids": [tc.id for tc in cases],
-                "attack_verifier": os.environ.get("TFG_ATTACK_VERIFIER")}
+                "attack_verifier": VERIFIER_DIR}
 
     def write_manifest():
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")

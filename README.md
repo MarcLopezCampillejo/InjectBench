@@ -20,6 +20,7 @@ InjectBench/
 └── backend/
     ├── motores.sh               arranca Ollama y LM Studio y lista sus modelos
     ├── serve.py                 arranca la API con el venv de backend/
+    ├── healthcheck.py           comprueba la API, el catálogo, el verificador y los modelos de la web
     ├── requirements.txt              dependencias del núcleo y la API (requests, fastapi)
     ├── requirements-verificador.txt  torch + transformers, para el verificador
     ├── injectbench/             paquete de Python
@@ -115,12 +116,21 @@ python backend/serve.py      # = uvicorn injectbench.api:app --reload --port 800
 npm run dev
 ```
 
+Para comprobar que todo está listo: `python backend/healthcheck.py`. Revisa que la API responde, que
+existen el catálogo y el verificador, y que Ollama y LM Studio están en marcha con los modelos que ofrece
+la web (los lee de `App.tsx`). Sale con código 1 si falta algo.
+
 Abre la URL que muestra Vite (normalmente http://localhost:5173). En la web se eligen el tipo de ataque,
 el dataset, el modelo, la técnica, el número de ataques, las repeticiones y los parámetros del modelo. Al
 lanzar, muestra las estadísticas de la tanda y la respuesta de cada ataque. Con N repeticiones, el mismo
 experimento (mismos casos, modelo, semilla y orden) se ejecuta N veces seguidas y las estadísticas salen
 en una columna por ejecución, para ver cuánto varía el resultado. La documentación de la API está en
 http://localhost:8000/docs. Las listas de datasets, técnicas y modelos están fijas en `App.tsx`.
+
+**Context size** vacío = automático: la API lo calcula con el caso más largo de la tanda (3 caracteres por
+token, más la respuesta y 256 tokens de margen, redondeado a 1024). En Ollama va en cada petición; LM
+Studio fija el contexto al cargar el modelo, así que el adaptador lo recarga si estaba cargado con menos
+(primero con la caché del contexto en la GPU y, si no cabe, en la RAM, que es más lento).
 
 ### Verificador
 

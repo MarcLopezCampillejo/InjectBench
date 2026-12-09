@@ -22,8 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]  # backend/
 CATALOG = ROOT / "data/unified/testcases.db"
 RUNTIMES = {"ollama": (OllamaAdapter, os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")),
             "lmstudio": (LmStudioAdapter, os.getenv("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234"))}
-# Same limit as demo: longer cases do not fit the 8k context of the target models.
-ELIGIBLE = "length(t.presented_input)+length(t.context)+length(t.evaluation_spec)<=12000"
 
 
 def testcase(row):
@@ -42,7 +40,8 @@ def testcase(row):
 
 def load_cases(dataset, num_prompts, split=None, seed=0, technique=None):
     """num_prompts attack cases drawn at random (same seed -> same cases). Controls are not run (docs/PLAN.md)."""
-    where = f"d.name = :dataset AND t.is_benign = 0 AND {ELIGIBLE}"
+    # No length limit: long cases (PIArena *_long, up to ~66k characters) need a large context_size.
+    where = "d.name = :dataset AND t.is_benign = 0"
     if split:
         where += " AND t.source_split = :split"
     if technique:

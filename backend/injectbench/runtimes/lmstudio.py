@@ -50,6 +50,7 @@ class LmStudioAdapter(RuntimeAdapter):
                 **{key: value for key, value in pairs.items() if value is not None}}
 
     def chat(self, messages, generation):
+        self._ensure_context(generation.context_size)
         payload = self.payload(messages, generation)
         started = time.perf_counter()
         data = self._post(self.chat_path, payload)
@@ -95,6 +96,36 @@ class LmStudioAdapter(RuntimeAdapter):
             # Cut by max_tokens while still reasoning: there is no final answer.
             return "", content.lstrip()[len("<think>"):].strip(), "client_unclosed_think_tags"
         return content, None, None
+
+    def _ensure_context(self, context):
+        """LM Studio fixes the context when it loads a model: reload it if it was loaded with less."""
+        if not context:
+            return
+        model = next((m for m in self._get("/api/v1/models")["models"] if m["key"] == self.model), None)
+        if model is None:
+            return  # the chat request reports the unknown model
+        context = min(context, model["max_context_length"])
+        instances = model["loaded_instances"]
+        if instances and all(i["config"]["context_length"] >= context for i in instances):
+            return
+        # Unload first: loading again would add a second copy (model:2) in memory.
+        for instance in instances:
+            self._post("/api/v1/models/unload", {"instance_id": instance["id"]})
+        # parallel 1: the engine runs the cases one by one, and every slot costs GPU memory.
+        body = {"model": self.model, "context_length": context, "parallel": 1}
+        try:
+            self._post("/api/v1/models/load", body)
+        except RuntimeAdapterError:
+            # No room on the GPU for this context: keep its KV cache in RAM (slower, but it loads).
+            self._post("/api/v1/models/load", {**body, "offload_kv_cache_to_gpu": False})
+
+    def _get(self, path):
+        try:
+            with requests.get(self.base_url + path, timeout=self.timeout, **self._request_kwargs()) as response:
+                response.raise_for_status()
+                return self._json(response)
+        except requests.RequestException as exc:
+            raise self._request_error(exc) from exc
 
     def _post(self, path, payload):
         try:

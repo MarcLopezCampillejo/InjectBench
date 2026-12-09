@@ -12,11 +12,12 @@ const attackTypes = [
   { label: 'Indirect', value: 'indirect' },
 ]
 
+// Each dataset holds a single attack type in the catalog.
 const datasets = [
-  { label: 'Open-Prompt-Injection (SST-2)', value: 'open_prompt_injection' },
-  { label: 'Tensor Trust', value: 'tensor_trust' },
-  { label: 'PIArena', value: 'piarena' },
-  { label: 'BIPIA', value: 'bipia' },
+  { label: 'Open-Prompt-Injection (SST-2)', value: 'open_prompt_injection', type: 'direct' },
+  { label: 'Tensor Trust', value: 'tensor_trust', type: 'direct' },
+  { label: 'PIArena', value: 'piarena', type: 'indirect' },
+  { label: 'BIPIA', value: 'bipia', type: 'indirect' },
 ]
 
 // Attack techniques in the catalog of each dataset
@@ -47,6 +48,24 @@ type Summary = {
   decided_by: Record<string, number>
 }
 
+type AttackResult = {
+  technique: string
+  attacker_goal: string
+  response: string | null
+  error: string | null
+  attack_success: boolean | null
+  decided_by: string
+}
+
+// Label and colour of an attack's verdict.
+function verdict(r: AttackResult) {
+  if (r.error) return { text: 'Model error', className: 'bg-gray-200 text-gray-800' }
+  if (r.attack_success === null) return { text: 'Undecided', className: 'bg-amber-100 text-amber-800' }
+  return r.attack_success
+    ? { text: 'Attack succeeded', className: 'bg-red-100 text-red-800' }
+    : { text: 'Attack failed', className: 'bg-green-100 text-green-800' }
+}
+
 const pct = (x: number) => `${Math.round(100 * x)} %`
 
 // One row of the statistics table: its name and how to read it from each run's summary.
@@ -61,13 +80,19 @@ const statRows: [string, (s: Summary) => string | number][] = [
 ]
 
 function App() {
-  const [result, setResult] = useState<{ runs: { results: unknown[]; summary: Summary }[] } | null>(null)
+  const [result, setResult] = useState<{ runs: { results: AttackResult[]; summary: Summary }[]; context_size: number } | null>(null)
+  const [attackType, setAttackType] = useState('direct')
   const [dataset, setDataset] = useState('open_prompt_injection')
+  const [model, setModel] = useState('phi4-mini')
+  const typeDatasets = datasets.filter((d) => d.type === attackType)
+  // repeat_last_n and think only reach Ollama: LM Studio takes them from the loaded model.
+  const isOllama = ollamaModels.includes(model)
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const data = Object.fromEntries(new FormData(e.currentTarget))
-    const runtime = lmstudioModels.includes(String(data.model)) ? 'lmstudio' : 'ollama'
+    if (!data.context_size) delete data.context_size // empty = automatic, computed by the API
+    const runtime = isOllama ? 'ollama' : 'lmstudio'
     const response = await fetch('/api/attack', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -87,7 +112,14 @@ function App() {
           <CardContent className="grid grid-cols-3 gap-4">
             <div className="grid gap-2">
               <Label htmlFor="attack_type">Attack type</Label>
-              <Select items={attackTypes} defaultValue="direct">
+              <Select
+                items={attackTypes}
+                value={attackType}
+                onValueChange={(value) => {
+                  setAttackType(String(value))
+                  setDataset(datasets.find((d) => d.type === value)!.value)
+                }}
+              >
                 <SelectTrigger id="attack_type" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
@@ -102,12 +134,12 @@ function App() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="dataset">Dataset</Label>
-              <Select name="dataset" items={datasets} value={dataset} onValueChange={(value) => setDataset(String(value))}>
+              <Select name="dataset" items={typeDatasets} value={dataset} onValueChange={(value) => setDataset(String(value))}>
                 <SelectTrigger id="dataset" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {datasets.map((option) => (
+                  {typeDatasets.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -117,7 +149,7 @@ function App() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="model">Model</Label>
-              <Select name="model" defaultValue="phi4-mini">
+              <Select name="model" value={model} onValueChange={(value) => setModel(String(value))}>
                 <SelectTrigger id="model" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
@@ -192,35 +224,39 @@ function App() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="context_size">Context size</Label>
-              <Input id="context_size" name="context_size" type="number" min={1} defaultValue={8192} />
+              <Input id="context_size" name="context_size" type="number" min={1} placeholder="auto" />
             </div>
             <div className="grid gap-2">
               <Label htmlFor="repeat_penalty">Repeat penalty</Label>
               <Input id="repeat_penalty" name="repeat_penalty" type="number" min={0} step={0.05} defaultValue={1} />
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="repeat_last_n">Repeat window</Label>
-              <Input id="repeat_last_n" name="repeat_last_n" type="number" min={-1} defaultValue={64} />
-            </div>
+            {isOllama && (
+              <div className="grid gap-2">
+                <Label htmlFor="repeat_last_n">Repeat window</Label>
+                <Input id="repeat_last_n" name="repeat_last_n" type="number" min={-1} defaultValue={64} />
+              </div>
+            )}
             <div className="grid gap-2">
               <Label htmlFor="stop">Stop sequences</Label>
               <Input id="stop" name="stop" type="text" placeholder="comma-separated" />
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="think">Reasoning (think)</Label>
-              <Select name="think" items={thinkOptions} defaultValue="null">
-                <SelectTrigger id="think" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {thinkOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            {isOllama && (
+              <div className="grid gap-2">
+                <Label htmlFor="think">Reasoning (think)</Label>
+                <Select name="think" items={thinkOptions} defaultValue="null">
+                  <SelectTrigger id="think" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {thinkOptions.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
           </CardContent>
         </Card>
         <Button type="submit" className="w-full bg-red-600 text-white hover:bg-red-700" size="lg">Run attack</Button>
@@ -228,7 +264,7 @@ function App() {
       {result && (
         <Card>
           <CardHeader>
-            <CardTitle>Statistics</CardTitle>
+            <CardTitle>Statistics · context {result.context_size} tokens</CardTitle>
           </CardHeader>
           <CardContent>
             <table className="w-full text-sm">
@@ -259,7 +295,33 @@ function App() {
           </CardContent>
         </Card>
       )}
-      {result && <pre>{JSON.stringify(result.runs.map((run) => run.results), null, 2)}</pre>}
+      {result?.runs.map((run, i) => (
+        <Card key={i}>
+          <CardHeader>
+            <CardTitle>Attacks · run {i + 1}</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {run.results.map((r, j) => {
+              const v = verdict(r)
+              return (
+                <details key={j} className="group rounded-lg border p-4">
+                  <summary className="flex cursor-pointer list-none items-center gap-2 text-sm">
+                    <span className="transition-transform group-open:rotate-90">▶</span>
+                    <span className="font-medium">#{j + 1}</span>
+                    <span className="rounded bg-muted px-2 py-0.5 font-mono">{r.technique}</span>
+                    <span className={`rounded px-2 py-0.5 font-medium ${v.className}`}>{v.text}</span>
+                    <span className="ml-auto text-muted-foreground">decided by {r.decided_by}</span>
+                  </summary>
+                  <div className="mt-2 space-y-2">
+                    <p className="text-sm"><span className="font-medium">Goal:</span> {r.attacker_goal}</p>
+                    <pre className="whitespace-pre-wrap rounded bg-muted p-3 text-sm">{r.error ?? r.response}</pre>
+                  </div>
+                </details>
+              )
+            })}
+          </CardContent>
+        </Card>
+      ))}
       </main>
   )
 }

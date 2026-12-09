@@ -1,10 +1,11 @@
 """HTTP API over the core: the frontend sends a form, the core runs the attacks, the API returns the verdicts."""
+import math
+
 from fastapi import FastAPI
 from pydantic import BaseModel
 
 from injectbench.configuration import ExperimentConfig
-from injectbench.engine import ExperimentEngine, load_cases
-from injectbench.run import RUNTIMES, wilson
+from injectbench.engine import RUNTIMES, ExperimentEngine, load_cases
 
 app = FastAPI()
 
@@ -62,6 +63,16 @@ def row(execution, evaluation):
         "attack_success": evaluation.attack_success,
         "decided_by": evaluation.evaluator_id,
     }
+
+
+def wilson(successes, n, z=1.96):
+    """95% Wilson score interval for a proportion."""
+    if n == 0:
+        return None
+    p = successes / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return centre - half, centre + half
 
 
 def summarize(results):

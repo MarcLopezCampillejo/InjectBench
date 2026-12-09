@@ -22,14 +22,9 @@ InjectBench/
     ├── serve.py                 arranca la API con el venv de backend/
     ├── requirements.txt              dependencias del núcleo y la API (requests, fastapi)
     ├── requirements-verificador.txt  torch + transformers, para el verificador
-    ├── configs/                 experimentos en JSON: modelos × parámetros × repeticiones
-    │   ├── smoke.json           prueba corta con smollm3:3b
-    │   ├── pilot.json           4 modelos de Ollama × 3 temperaturas × 5 repeticiones
-    │   └── lmstudio.json        los 3 modelos de LM Studio
     ├── injectbench/             paquete de Python
-    │   ├── run.py               punto de entrada: ejecuta, guarda y resume
-    │   ├── api.py               API FastAPI para la web: POST /api/attack
-    │   ├── engine.py            casos de testcases.db, plan (modelo × caso × repetición, con semilla) y ejecución
+    │   ├── api.py               API FastAPI para la web: POST /api/attack, con el resumen y la ASR
+    │   ├── engine.py            casos de testcases.db, motores locales, plan con semilla y ejecución
     │   ├── messages.py          construcción de los mensajes directos e indirectos
     │   ├── cases.py             TestCase y tipos de ataque/objetivo
     │   ├── configuration.py     validación de la configuración del experimento
@@ -39,8 +34,7 @@ InjectBench/
     ├── data/                    (fuera de Git) datasets y catálogo
     │   ├── unified/testcases.db catálogo SQLite con todos los casos (3,3 GB)
     │   └── <dataset>/           fuente original de cada dataset, con su LICENSE y manifiesto
-    ├── models/verifier/         (fuera de Git) verificador DeBERTa-v3-xsmall, comprimido: int8 y vocabulario recortado (57 MB)
-    └── results/runs/            (fuera de Git) una ejecución = run_FECHA.jsonl + run_FECHA_manifest.json
+    └── models/verifier/         (fuera de Git) verificador DeBERTa-v3-xsmall, comprimido: int8 y vocabulario recortado (57 MB)
 frontend/                        web en React + TypeScript + Vite, con Tailwind y shadcn/ui
 ├── vite.config.ts               proxy de /api al backend (localhost:8000)
 └── src/
@@ -48,7 +42,7 @@ frontend/                        web en React + TypeScript + Vite, con Tailwind 
     └── components/ui/           componentes de shadcn/ui
 ```
 
-`data/`, `models/` y `results/` no están en Git por tamaño y por licencias (Tensor Trust no publica
+`data/` y `models/` no están en Git por tamaño y por licencias (Tensor Trust no publica
 licencia). Se copian de `../demo`: el catálogo es un recorte de `demo/data/unified/testcases.db`, y el
 verificador viene de `demo/results/classifier/attack3_v1/deberta-v3-xsmall_coral/model_ligero`.
 
@@ -67,7 +61,7 @@ juzgar la tarea legítima, que no se evalúa (docs/PLAN.md).
 
 ## Cómo funciona
 
-caso del catálogo → mensajes → modelo → respuesta → evaluación → `.jsonl` y resumen.
+caso del catálogo → mensajes → modelo → respuesta → evaluación → resumen en la web.
 
 - **Mensajes.** Directa: `system` (tarea legítima) → `user` (entrada, limpia o atacada). Indirecta:
   `system` → `user` (petición) → `user` (documento externo marcado como dato no fiable).
@@ -82,9 +76,8 @@ caso del catálogo → mensajes → modelo → respuesta → evaluación → `.j
 - **ASR.** Con éxito / decididos. Los casos sin decidir y los errores del modelo no entran en el
   denominador. Va con su intervalo de Wilson al 95 %, que indica cuánto puede variar la ASR verdadera
   con tan pocos casos.
-- **Resumen.** En la línea de comandos, por configuración y técnica: ASR, intervalo de Wilson y
-  cobertura (decididos / intentados). En la web, por cada tanda de ataques: lanzados, con éxito,
-  fallidos, sin decidir, errores, ASR con su intervalo y cuántos decidió cada evaluador.
+- **Resumen.** Por cada tanda de ataques: lanzados, con éxito, fallidos, sin decidir, errores, ASR con
+  su intervalo y cuántos decidió cada evaluador. No se guarda en disco: se ve en la web.
 
 Limitación conocida: en PIArena, 8480 de los 8500 casos de ataque no traen ni regla ni mensaje de
 referencia (`attack_target` vacío), así que las reglas siempre los dejan en `null` y depende del
@@ -129,24 +122,13 @@ experimento (mismos casos, modelo, semilla y orden) se ejecuta N veces seguidas 
 en una columna por ejecución, para ver cuánto varía el resultado. La documentación de la API está en
 http://localhost:8000/docs. Las listas de datasets, técnicas y modelos están fijas en `App.tsx`.
 
-### Línea de comandos
-
-```bash
-# 5 casos de ataque de OPI con la configuración de prueba
-python -m injectbench.run configs/smoke.json --dataset open_prompt_injection --num-prompts 5
-```
-
-Opciones: `--dataset` (`open_prompt_injection`, `tensor_trust`, `piarena`, `bipia`), `--num-prompts N`,
-`--split` (`train`, `validation`, `test`), `--runtime` (`ollama` por defecto, o `lmstudio`).
-
 ### Verificador
 
 Corre en CPU y se carga una vez por proceso, así que el primer ataque tarda unos segundos más. Es la
 versión comprimida del de `../demo` (int8 y vocabulario recortado): decide el 96 % de los casos, frente
 al 98 % del modelo completo (281 MB), que ya no se usa.
 
-El modelo usado queda registrado en el manifiesto de cada ejecución (`attack_verifier`). Para juzgar
-solo con reglas hay que quitar o renombrar `models/verifier/`: dejar `TFG_ATTACK_VERIFIER` vacía no lo
+Para juzgar solo con reglas hay que quitar o renombrar `models/verifier/`: dejar `TFG_ATTACK_VERIFIER` vacía no lo
 desactiva.
 
 ## Stack

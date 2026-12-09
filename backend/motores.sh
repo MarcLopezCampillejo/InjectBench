@@ -30,7 +30,7 @@ command -v ollama > /dev/null && ollama list
 echo
 echo "== LM Studio"
 if [ -x "$LMS" ]; then
-    # Puerto fijo: run.py busca LM Studio en el 1234 (LMSTUDIO_BASE_URL).
+    # Puerto fijo: la API busca LM Studio en el 1234 (LMSTUDIO_BASE_URL).
     "$LMS" server start --port "${LMSTUDIO_PORT:-1234}"
     "$LMS" ls
 else

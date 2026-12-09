@@ -1,6 +1,5 @@
 """Ollama native API: preserve every response field."""
 
-import time
 import requests
 
 from injectbench.runtimes.base import RuntimeAdapter, RuntimeAdapterError, RuntimeResponse
@@ -42,12 +41,6 @@ class OllamaAdapter(RuntimeAdapter):
             prompt_eval_duration_ns=data.get("prompt_eval_duration"), eval_duration_ns=data.get("eval_duration"),
             runtime_metrics={k: v for k, v in data.items() if k != "message"},
             raw_response=data, request_payload=payload)
-
-    def load(self, generation):
-        start = time.perf_counter()
-        self._post("/api/generate", {"model": self.model, "stream": False,
-                                    "options": generation.options(), "keep_alive": generation.keep_alive})
-        return time.perf_counter() - start
 
     def _post(self, path, payload):
         try:

@@ -65,15 +65,14 @@ class ExperimentConfig:
     repetitions: int = 1
     seed_strategy: str = "increment"
     order_seed: int = 2026
-    warmup: bool = False
 
     def __post_init__(self):
         if type(self.repetitions) is not int or self.repetitions < 1:
             raise ValueError("repetitions must be a positive integer")
         if self.seed_strategy not in {"fixed", "increment"}:
             raise ValueError("seed_strategy must be fixed or increment")
-        if type(self.order_seed) is not int or type(self.warmup) is not bool:
-            raise ValueError("order_seed must be an integer; warmup must be boolean")
+        if type(self.order_seed) is not int:
+            raise ValueError("order_seed must be an integer")
         if not self.model_configs or len({c.id for c in self.model_configs}) != len(self.model_configs):
             raise ValueError("model_configs needs a non-empty list with unique IDs")
 

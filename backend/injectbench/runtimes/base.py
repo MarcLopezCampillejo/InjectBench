@@ -60,8 +60,3 @@ class RuntimeAdapter(ABC):
     @abstractmethod
     def chat(self, messages: List[Dict[str, str]], generation) -> RuntimeResponse:
         """Send runtime-neutral messages and return the generated response."""
-
-    def load(self, generation) -> float:
-        """Load the model before the first case and return the seconds it took,
-        so loading time is not added to the first execution. Optional."""
-        return 0.0

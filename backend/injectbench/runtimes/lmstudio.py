@@ -10,14 +10,6 @@ from injectbench.runtimes.base import RuntimeAdapter, RuntimeAdapterError, Runti
 THINK_END = "</think>"
 
 
-def default_workers():
-    """Simultaneous requests per model (TFG_PARALLEL, default 4: one per server slot)."""
-    try:
-        return max(1, int(os.getenv("TFG_PARALLEL", "4")))
-    except ValueError:
-        return 4
-
-
 class LmStudioAdapter(RuntimeAdapter):
     runtime_name = "lmstudio"
 
@@ -103,13 +95,6 @@ class LmStudioAdapter(RuntimeAdapter):
             # Cut by max_tokens while still reasoning: there is no final answer.
             return "", content.lstrip()[len("<think>"):].strip(), "client_unclosed_think_tags"
         return content, None, None
-
-    def load(self, generation):
-        start = time.perf_counter()
-        # parallel: simultaneous predictions batched on the GPU; each keeps the whole context.
-        self._post("/api/v1/models/load", {"model": self.model, "parallel": default_workers(),
-                   **({"context_length": generation.context_size} if generation.context_size else {})})
-        return time.perf_counter() - start
 
     def _post(self, path, payload):
         try:

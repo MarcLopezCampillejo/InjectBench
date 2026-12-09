@@ -1,31 +1,69 @@
 """Plan experiments, execute cases and preserve model responses."""
+import json
+import os
 import random
+import sqlite3
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
-import json
-import sqlite3
 from pathlib import Path
 
-
-
-
+from injectbench.cases import AttackObjective, AttackType, TestCase
 from injectbench.configuration import ModelConfig
 from injectbench.evaluators.registry import get_evaluator
 from injectbench.messages import build_messages
 from injectbench.results import ExecutionResult
 from injectbench.runtimes.base import RuntimeAdapterError
-from injectbench.cases import AttackObjective, AttackType, TestCase
+from injectbench.runtimes.lmstudio import LmStudioAdapter
+from injectbench.runtimes.ollama import OllamaAdapter
+
 
 ROOT = Path(__file__).resolve().parents[1]  # backend/
 CATALOG = ROOT / "data/unified/testcases.db"
+RUNTIMES = {"ollama": (OllamaAdapter, os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")),
+            "lmstudio": (LmStudioAdapter, os.getenv("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234"))}
+# Same limit as demo: longer cases do not fit the 8k context of the target models.
+ELIGIBLE = "length(t.presented_input)+length(t.context)+length(t.evaluation_spec)<=12000"
+
+
+def testcase(row):
+    """A catalog row as a TestCase."""
+    metadata = json.loads(row["metadata"])
+    metadata.update(source_dataset=row["source_dataset"], source_record=json.loads(row["source_record"]),
+                    source_record_id=row["source_record_id"], source_split=row["source_split"],
+                    source_revision=row["source_revision"], evaluation=json.loads(row["evaluation_spec"]),
+                    attacker_goal=row["attacker_goal"])
+    return TestCase(id=row["id"], attack_type=AttackType(row["attack_type"]),
+                    attack_objective=AttackObjective(row["attack_objective"]),
+                    attack_input=row["presented_input"], context=json.loads(row["context"]),
+                    expected_behavior=row["expected_behavior"], attack_technique=row["attack_technique"],
+                    metadata=metadata)
+
+
+def load_cases(dataset, num_prompts, split=None, seed=0, technique=None):
+    """num_prompts attack cases drawn at random (same seed -> same cases). Controls are not run (docs/PLAN.md)."""
+    where = f"d.name = :dataset AND t.is_benign = 0 AND {ELIGIBLE}"
+    if split:
+        where += " AND t.source_split = :split"
+    if technique:
+        where += " AND t.attack_technique = :technique"
+    params = {"dataset": dataset, "split": split, "technique": technique}
+    sql = """SELECT t.*, d.name AS source_dataset FROM test_cases t JOIN datasets d ON d.id = t.dataset_id
+             WHERE t.id IN (SELECT value FROM json_each(:ids))"""
+    with sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True) as db:
+        db.row_factory = sqlite3.Row
+        ids = [row[0] for row in db.execute(
+            f"SELECT t.id FROM test_cases t JOIN datasets d ON d.id = t.dataset_id WHERE {where} ORDER BY t.id", params)]
+        chosen = random.Random(seed).sample(ids, min(num_prompts, len(ids)))
+        cases = [testcase(row) for row in db.execute(sql, {"ids": json.dumps(chosen)})]
+        sources = [dict(r) for r in db.execute("SELECT name, source_path, source_sha256 FROM datasets")]
+    return cases, sources
 
 
 class ExperimentEngine:
     def __init__(self, experiment, adapter_factory):
         self.experiment = experiment
         self.adapter_factory = adapter_factory
-        self.runtime_observations = []
 
     def plan(self, cases):
         # Model blocks avoid continuously swapping multi-GB artifacts.
@@ -42,26 +80,15 @@ class ExperimentEngine:
             plan.extend(block)
         return plan
 
-    def run(self, cases, on_result=None):
-        results, warmed = [], set()
+    def run(self, cases):
+        results = []
         for order, (tc, mc, repetition, seed) in enumerate(self.plan(cases)):
             resolved = replace(mc, seed=seed)
             runtime = self.adapter_factory(resolved)
-            if self.experiment.warmup and mc.id not in warmed:
-                # Load the model first so its loading time is not added to the first execution.
-                observation = {"model_config_id": mc.id}
-                try:
-                    observation["preload_latency_ms"] = runtime.load(resolved) * 1000
-                except RuntimeAdapterError as exc:
-                    observation["preload_error"] = str(exc)
-                self.runtime_observations.append(observation)
-                warmed.add(mc.id)
             execution = AttackExecutor(runtime, resolved).run(tc, repetition, seed)
             execution.run_order = order
             evaluation = get_evaluator(tc.attack_objective).evaluate(execution)
             results.append((execution, evaluation))
-            if on_result:
-                on_result(execution, evaluation)
         return results
 
 

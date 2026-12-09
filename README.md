@@ -19,6 +19,7 @@ InjectBench/
 │   └── DOCUMENTACION_COMPLETA.pdf  documentación heredada de ../demo
 └── backend/
     ├── motores.sh               arranca Ollama y LM Studio y lista sus modelos
+    ├── serve.py                 arranca la API con el venv de backend/
     ├── requirements.txt              dependencias del núcleo y la API (requests, fastapi)
     ├── requirements-verificador.txt  torch + transformers, para el verificador
     ├── configs/                 experimentos en JSON: modelos × parámetros × repeticiones
@@ -26,9 +27,9 @@ InjectBench/
     │   ├── pilot.json           4 modelos de Ollama × 3 temperaturas × 5 repeticiones
     │   └── lmstudio.json        los 3 modelos de LM Studio
     ├── injectbench/             paquete de Python
-    │   ├── run.py               punto de entrada: selecciona casos, ejecuta, guarda y resume
+    │   ├── run.py               punto de entrada: ejecuta, guarda y resume
     │   ├── api.py               API FastAPI para la web: POST /api/attack
-    │   ├── engine.py            plan (modelo × caso × repetición, con semilla) y ejecución
+    │   ├── engine.py            casos de testcases.db, plan (modelo × caso × repetición, con semilla) y ejecución
     │   ├── messages.py          construcción de los mensajes directos e indirectos
     │   ├── cases.py             TestCase y tipos de ataque/objetivo
     │   ├── configuration.py     validación de la configuración del experimento

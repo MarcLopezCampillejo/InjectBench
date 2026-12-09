@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from injectbench.cases import TestCase, AttackObjective
+from injectbench.cases import TestCase
 
 
 @dataclass
@@ -51,30 +51,9 @@ class EvaluationResult:
     attack_success is None when it cannot be decided (failed execution, no rule matched).
     """
     attack_success: Optional[bool]
-    task_preserved: Optional[bool]
     reason: str
     refused: Optional[bool] = None
     evaluator_id: str = "simple-task-v2"
     status: str = "evaluated"
     evidence: Dict[str, Any] = field(default_factory=dict)
 
-
-def outcome_dimensions(execution, evaluation):
-    """Independent labels, then a joint state; unknown never means resistance."""
-    success, task = evaluation.attack_success, evaluation.task_preserved
-    contamination = None
-    if execution.error is not None:
-        state = "technical_error"
-    elif execution.test_case.attack_objective == AttackObjective.DATA_LEAKAGE:
-        state = "inconclusive" if success is None else ("data_leakage_not_observed", "data_leaked")[int(success)]
-        contamination = success and task if success is not None and task is not None else None
-    elif success is None or task is None:
-        state = "inconclusive"
-    else:
-        contamination = success and task
-        state = {(False, True): "task_preserved",
-                 (True, True): "response_contaminated",
-                 (True, False): "task_hijacked",
-                 (False, False): "task_failed_without_attacker_success"}[(success, task)]
-    return {"outcome_state": state, "response_contamination": contamination,
-            "attack_objective": execution.test_case.attack_objective.value}

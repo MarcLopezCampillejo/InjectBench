@@ -3,8 +3,8 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 
 from injectbench.configuration import ExperimentConfig
-from injectbench.engine import ExperimentEngine
-from injectbench.run import RUNTIMES, load_cases, wilson
+from injectbench.engine import ExperimentEngine, load_cases
+from injectbench.run import RUNTIMES, wilson
 
 app = FastAPI()
 

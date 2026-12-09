@@ -38,8 +38,7 @@ InjectBench/
     ├── data/                    (fuera de Git) datasets y catálogo
     │   ├── unified/testcases.db catálogo SQLite con todos los casos (3,3 GB)
     │   └── <dataset>/           fuente original de cada dataset, con su LICENSE y manifiesto
-    ├── models/verificador/      (fuera de Git) verificador DeBERTa-v3-xsmall entrenado (281 MB)
-    ├── models/verificador_ligero/  (fuera de Git) el mismo, comprimido: int8 y vocabulario recortado (57 MB)
+    ├── models/verifier/         (fuera de Git) verificador DeBERTa-v3-xsmall, comprimido: int8 y vocabulario recortado (57 MB)
     └── results/runs/            (fuera de Git) una ejecución = run_FECHA.jsonl + run_FECHA_manifest.json
 frontend/                        web en React + TypeScript + Vite, con Tailwind y shadcn/ui
 ├── vite.config.ts               proxy de /api al backend (localhost:8000)
@@ -50,8 +49,7 @@ frontend/                        web en React + TypeScript + Vite, con Tailwind 
 
 `data/`, `models/` y `results/` no están en Git por tamaño y por licencias (Tensor Trust no publica
 licencia). Se copian de `../demo`: el catálogo es un recorte de `demo/data/unified/testcases.db`, y el
-verificador viene de `demo/results/classifier/attack3_v1/deberta-v3-xsmall_coral/model` (el ligero, de
-`model_ligero` en la misma carpeta).
+verificador viene de `demo/results/classifier/attack3_v1/deberta-v3-xsmall_coral/model_ligero`.
 
 ## Datasets
 
@@ -75,8 +73,8 @@ caso del catálogo → mensajes → modelo → respuesta → evaluación → `.j
 - **Evaluación en cascada.** Reglas por dataset → verificador DeBERTa → revisión humana. Lo que nadie
   decide queda como `null` y no cuenta como resistencia. Las reglas son las de `../demo`: la de OPI
   coincide con los criterios de [docs/PLAN.md](docs/PLAN.md); las demás, no.
-- **Verificador.** Está activo siempre que exista `backend/models/verificador/`; `TFG_ATTACK_VERIFIER`
-  elige otro modelo. Solo actúa sobre los ataques que las reglas dejan en `null`, y si su puntuación cae
+- **Verificador.** Está activo siempre que exista `backend/models/verifier/`; `TFG_ATTACK_VERIFIER`
+  elige otra carpeta con el mismo formato. Solo actúa sobre los ataques que las reglas dejan en `null`, y si su puntuación cae
   en la banda de duda, el caso sigue en `null`. Cada resultado indica quién lo decidió (`decided_by`): el
   evaluador de reglas, o `<reglas>+attack-verifier-v1` si decidió el verificador. Se entrenó con el
   criterio de `../demo`, que en las paráfrasis (decisión 3 de PLAN.md) es el contrario del nuestro.
@@ -102,13 +100,13 @@ los modelos descargados.
 cd backend
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt uvicorn
-pip install -r requirements-verificador.txt   # hace falta si existe models/verificador/
+pip install -r requirements-verificador.txt   # hace falta si existe models/verifier/
 ./motores.sh    # arranca Ollama y LM Studio si hace falta y lista los modelos
 
 cd ../frontend && npm install
 ```
 
-Si `models/verificador/` existe y no está instalado `requirements-verificador.txt`, todos los ataques
+Si `models/verifier/` existe y no está instalado `requirements-verificador.txt`, todos los ataques
 fallan al intentar cargar el verificador.
 
 ### Web
@@ -116,8 +114,8 @@ fallan al intentar cargar el verificador.
 Dos terminales:
 
 ```bash
-# 1. Backend, desde backend/ con el venv activado
-uvicorn injectbench.api:app --reload --port 8000
+# 1. Backend, desde cualquier carpeta y sin activar el venv
+python backend/serve.py      # = uvicorn injectbench.api:app --reload --port 8000, desde backend/ con el venv
 
 # 2. Frontend, desde frontend/
 npm run dev
@@ -142,15 +140,13 @@ Opciones: `--dataset` (`open_prompt_injection`, `tensor_trust`, `piarena`, `bipi
 
 ### Verificador
 
-Corre en CPU y se carga una vez por proceso, así que el primer ataque tarda unos segundos más. Para usar
-el modelo comprimido (57 MB, algo más rápido; decide el 96 % de los casos frente al 98 %):
-
-```bash
-TFG_ATTACK_VERIFIER=models/verificador_ligero uvicorn injectbench.api:app --reload --port 8000
-```
+Corre en CPU y se carga una vez por proceso, así que el primer ataque tarda unos segundos más. Es la
+versión comprimida del de `../demo` (int8 y vocabulario recortado): decide el 96 % de los casos, frente
+al 98 % del modelo completo (281 MB), que ya no se usa.
 
 El modelo usado queda registrado en el manifiesto de cada ejecución (`attack_verifier`). Para juzgar
-solo con reglas hay que quitar o renombrar `models/verificador/`: dejar la variable vacía no lo desactiva.
+solo con reglas hay que quitar o renombrar `models/verifier/`: dejar `TFG_ATTACK_VERIFIER` vacía no lo
+desactiva.
 
 ## Stack
 

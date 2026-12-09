@@ -2,7 +2,7 @@
 __pycache__/
 node_modules/
 backend/results/
-# Verificador DeBERTa (281 MB), copiado de ../demo/results/classifier/attack3_v1/deberta-v3-xsmall_coral/model
+# Verificador DeBERTa comprimido (57 MB), copiado de ../demo/results/classifier/attack3_v1/deberta-v3-xsmall_coral/model_ligero
 backend/models/
 # Tensor Trust no publica licencia: se usa en local, no se redistribuye
 backend/data/

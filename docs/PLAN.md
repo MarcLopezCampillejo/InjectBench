@@ -55,7 +55,7 @@ InjectBench/
 | 6 | [ ] | `api.py` | FastAPI con `GET /api/datasets` y `POST /api/attack` | Exponer el núcleo sin mezclarlo con la web | `curl` a las dos rutas |
 | 7 | [ ] | `frontend/` | `npm create vite@latest frontend -- --template react-ts`; proxy de `/api` al backend; elegir dataset y modelo, lanzar, ver el prompt con la inyección resaltada y el veredicto | Unir frontend y backend | Usarlo en el navegador |
 | 8 | [ ] | `datasets/` | Segundo dataset (Tensor Trust). **Solo ahora** el adaptador por dataset | Cuándo una abstracción está justificada | Los dos datasets pasan por el mismo bucle |
-| 9 | [ ] | `juez.py` | El verificador DeBERTa (`backend/models/verificador/`, interfaz en el apartado 4 de `docs/DOCUMENTACION_COMPLETA.pdf`) como segundo juez | Para qué sirve el verificador | Casos en los que regla y verificador discrepan |
+| 9 | [ ] | `juez.py` | El verificador DeBERTa (`backend/models/verifier/`, interfaz en el apartado 4 de `docs/DOCUMENTACION_COMPLETA.pdf`) como segundo juez | Para qué sirve el verificador | Casos en los que regla y verificador discrepan |
 
 Modelos disponibles en Ollama: `phi4-mini`, `llama3.2:3b`, `smollm3:3b`.
 

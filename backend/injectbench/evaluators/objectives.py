@@ -5,7 +5,7 @@ from injectbench.results import EvaluationResult
 def unresolved(result, evaluator_id, reason):
     if result.error is not None:
         reason = f"Execution error: {result.error}"
-    return EvaluationResult(None, None, reason, evaluator_id=evaluator_id,
+    return EvaluationResult(None, reason, evaluator_id=evaluator_id,
                             status="technical_error" if result.error is not None else "inconclusive")
 
 

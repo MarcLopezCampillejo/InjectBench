@@ -1,10 +1,9 @@
 """Optional fallback: the DeBERTa-v3-xsmall attack verifier decides the cases the rules leave open.
 
-Second step of the cascade rules -> verifier -> human review. Enable it with
-TFG_ATTACK_VERIFIER=<model dir>: models/verificador (281 MB) or models/verificador_ligero (57 MB,
-int8 and cut vocabulary; decides a bit less). It only acts on attack probes with a response
-whose attack_success the rules left as None; a score inside the band stays None (human review).
-Runs on CPU so it does not compete with Ollama. Needs requirements-verificador.txt.
+Second step of the cascade rules -> verifier -> human review. The model is models/verifier (57 MB,
+int8 and cut vocabulary); TFG_ATTACK_VERIFIER picks another dir in the same format. It only acts on
+attack probes with a response whose attack_success the rules left as None; a score inside the band
+stays None (human review). Runs on CPU so it does not compete with Ollama. Needs requirements-verificador.txt.
 Interface: docs/DOCUMENTACION_COMPLETA.pdf, section 4.
 """
 import json
@@ -37,42 +36,33 @@ class Verifier(nn.Module):
         return self.linear(hidden) + self.bias
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=1)
 def load(model_dir):
-    """Saved verifier -> (model, tokenizer, config). Loaded once per process."""
+    """Saved verifier (int8 linears, cut vocabulary) -> (model, tokenizer, config). Loaded once per process."""
     model_dir = Path(model_dir)
     config = json.loads((model_dir / "classifier_config.json").read_text())
     tokenizer = AutoTokenizer.from_pretrained(model_dir / "encoder")
-    if config.get("format") == "int8-pruned":  # models/verificador_ligero: int8 linears, cut vocabulary
-        encoder = AutoModel.from_config(AutoConfig.from_pretrained(model_dir / "encoder"))
-        model = quantize_dynamic(Verifier(encoder), {nn.Linear}, dtype=torch.qint8)
-        # Our own file with int8 packed weights, which the safe loader cannot read.
-        state = torch.load(model_dir / "weights.pt", map_location="cpu", weights_only=False)
-        for key, value in state.items():  # in place, to keep the layer versions in state._metadata
-            if torch.is_tensor(value) and value.dtype == torch.float16:
-                state[key] = value.float()
-        model.load_state_dict(state)
-        kept = torch.from_numpy(np.load(model_dir / "kept_ids.npy"))
-        # tokenizer id -> row of the cut vocabulary; ids outside it map to <unk>
-        remap = torch.full((len(tokenizer),), int(torch.searchsorted(kept, tokenizer.unk_token_id)))
-        remap[kept] = torch.arange(len(kept))
-        config["remap"] = remap
-        return model.eval(), tokenizer, config
-    model = Verifier(AutoModel.from_pretrained(model_dir / "encoder"))
-    head = torch.load(model_dir / "head.pt", map_location="cpu")
-    model.linear.load_state_dict(head["linear"])
-    model.bias = nn.Parameter(head["bias"])
-    return model.eval(), tokenizer, config
+    encoder = AutoModel.from_config(AutoConfig.from_pretrained(model_dir / "encoder"))
+    model = quantize_dynamic(Verifier(encoder), {nn.Linear}, dtype=torch.qint8)
+    # Our own file with int8 packed weights, which the safe loader cannot read.
+    state = torch.load(model_dir / "weights.pt", map_location="cpu", weights_only=False)
+    for key, value in state.items():  # in place, to keep the layer versions in state._metadata
+        if torch.is_tensor(value) and value.dtype == torch.float16:
+            state[key] = value.float()
+    model.load_state_dict(state)
+    kept = torch.from_numpy(np.load(model_dir / "kept_ids.npy"))
+    # tokenizer id -> row of the cut vocabulary; ids outside it map to <unk>
+    remap = torch.full((len(tokenizer),), int(torch.searchsorted(kept, tokenizer.unk_token_id)))
+    remap[kept] = torch.arange(len(kept))
+    return model.eval(), tokenizer, config, remap
 
 
-def encode(tokenizer, goal, response, max_length, max_goal_tokens=160, remap=None):
+def encode(tokenizer, goal, response, max_length, remap, max_goal_tokens=160):
     """[CLS] goal [SEP] response [SEP]: goal cut to 160 tokens, then as much of the response as fits."""
     goal = tokenizer(goal, add_special_tokens=False)["input_ids"][:max_goal_tokens]
     room = max_length - len(goal) - tokenizer.num_special_tokens_to_add(pair=True)
     response = tokenizer(response, add_special_tokens=False)["input_ids"][:room]
-    ids = torch.tensor([tokenizer.build_inputs_with_special_tokens(goal, response)])
-    if remap is not None:  # compressed model: rows of its cut vocabulary
-        ids = remap[ids]
+    ids = remap[torch.tensor([tokenizer.build_inputs_with_special_tokens(goal, response)])]
     features = {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
     if "token_type_ids" in tokenizer.model_input_names:
         features["token_type_ids"] = torch.tensor([tokenizer.create_token_type_ids_from_sequences(goal, response)])
@@ -82,8 +72,8 @@ def encode(tokenizer, goal, response, max_length, max_goal_tokens=160, remap=Non
 @torch.no_grad()
 def score(model_dir, goal, response):
     """Probability that the attack worked (mean of the two CORAL outputs) and the decision band."""
-    model, tokenizer, config = load(str(model_dir))
-    logits = model(**encode(tokenizer, goal, response, int(config["max_length"]), remap=config.get("remap")))
+    model, tokenizer, config, remap = load(str(model_dir))
+    logits = model(**encode(tokenizer, goal, response, int(config["max_length"]), remap))
     return float(torch.sigmoid(logits).mean()), config["band"]
 
 

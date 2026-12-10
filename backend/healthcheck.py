@@ -27,10 +27,10 @@ def get_json(url):
         return json.load(response)
 
 
-def web_models(runtime):
-    """The model list the web offers for a runtime, read from App.tsx so it is never copied by hand."""
+def web_models(key):
+    """The model list the web offers for a runtime (its key in `models`), read from App.tsx so it is never copied by hand."""
     app = (BACKEND.parent / "frontend/src/App.tsx").read_text(encoding="utf-8")
-    return re.findall(r"'([^']+)'", re.search(rf"const {runtime}Models = \[(.*?)\]", app).group(1))
+    return re.findall(r"'([^']+)'", re.search(rf"{key}: \[(.*?)\]", app).group(1))
 
 
 def check_runtime(name, url, list_models, runtime):
@@ -61,9 +61,9 @@ print(f"[{'OK' if verifier.exists() else 'INFO'}] verificador: "
 print("\n== Modelos")
 # Ollama names a model without a tag as name:latest.
 check_runtime("Ollama", OLLAMA, lambda url: {m["name"].removesuffix(":latest")
-                                             for m in get_json(url + "/api/tags")["models"]}, "ollama")
+                                             for m in get_json(url + "/api/tags")["models"]}, "Ollama")
 # LM Studio ships an embeddings model that cannot chat: it is not counted.
 check_runtime("LM Studio", LMSTUDIO, lambda url: {m["id"] for m in get_json(url + "/api/v0/models")["data"]
-                                                  if m.get("type") != "embeddings"}, "lmstudio")
+                                                  if m.get("type") != "embeddings"}, "'LM Studio'")
 
 sys.exit(1 if failures else 0)

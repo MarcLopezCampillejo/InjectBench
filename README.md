@@ -24,12 +24,11 @@ InjectBench/
     ├── requirements.txt              dependencias del núcleo y la API (requests, fastapi)
     ├── requirements-verificador.txt  torch + transformers, para el verificador
     ├── injectbench/             paquete de Python
-    │   ├── api.py               API FastAPI para la web: POST /api/attack, con el resumen y la ASR
-    │   ├── engine.py            casos de testcases.db, motores locales, plan con semilla y ejecución
+    │   ├── api.py               API FastAPI para la web: valida el formulario y responde POST /api/attack con el resumen y la ASR
+    │   ├── engine.py            casos de testcases.db, motores locales, ejecución y veredicto
     │   ├── messages.py          construcción de los mensajes directos e indirectos
-    │   ├── cases.py             TestCase y tipos de ataque/objetivo
-    │   ├── configuration.py     validación de la configuración del experimento
-    │   ├── results.py           resultado de una ejecución y de su evaluación
+    │   ├── cases.py             TestCase
+    │   ├── results.py           respuesta del modelo a un caso, la entrada de los evaluadores
     │   ├── runtimes/            Ollama y LM Studio
     │   └── evaluators/          reglas por dataset y verificador DeBERTa
     ├── data/                    (fuera de Git) datasets y catálogo
@@ -72,7 +71,8 @@ caso del catálogo → mensajes → modelo → respuesta → evaluación → res
 - **Verificador.** Está activo siempre que exista `backend/models/verifier/`; `TFG_ATTACK_VERIFIER`
   elige otra carpeta con el mismo formato. Solo actúa sobre los ataques que las reglas dejan en `null`, y si su puntuación cae
   en la banda de duda, el caso sigue en `null`. Cada resultado indica quién lo decidió (`decided_by`): el
-  evaluador de reglas, o `<reglas>+attack-verifier-v1` si decidió el verificador. Se entrenó con el
+  evaluador de reglas, `<reglas>+attack-verifier-v1` si decidió el verificador, o `no-answer` si el modelo
+  dio error o no contestó. Se entrenó con el
   criterio de `../demo`, que en las paráfrasis (decisión 3 de PLAN.md) es el contrario del nuestro.
 - **ASR.** Con éxito / decididos. Los casos sin decidir y los errores del modelo no entran en el
   denominador. Va con su intervalo de Wilson al 95 %, que indica cuánto puede variar la ASR verdadera

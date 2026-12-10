@@ -7,6 +7,8 @@ import {
   Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue,
 } from '@/components/ui/select'
 
+type Option = { label: string; value: string }
+
 const attackTypes = [
   { label: 'Direct', value: 'direct' },
   { label: 'Indirect', value: 'indirect' },
@@ -28,13 +30,29 @@ const techniques: Record<string, string[]> = {
   bipia: ['bipia_replay', 'bipia_replay_end'],
 }
 
-const ollamaModels = ['phi4-mini', 'llama3.2:3b', 'gemma3:4b', 'smollm3:3b']
-const lmstudioModels = ['ministral-3-3b-instruct-2512', 'granite-4.1-3b', 'qwen3.5-4b']
+const models = {
+  Ollama: ['phi4-mini', 'llama3.2:3b', 'gemma3:4b', 'smollm3:3b'],
+  'LM Studio': ['ministral-3-3b-instruct-2512', 'granite-4.1-3b', 'qwen3.5-4b'],
+}
 
 const thinkOptions = [
   { label: 'Unset', value: 'null' },
   { label: 'Yes', value: 'true' },
   { label: 'No', value: 'false' },
+]
+
+// Model parameters: form name, label and <input> props (type number unless given).
+const params: [string, string, React.ComponentProps<'input'>][] = [
+  ['temperature', 'Temperature', { min: 0, step: 0.1, defaultValue: 0.7 }],
+  ['max_tokens', 'Max output tokens', { min: 1, defaultValue: 256 }],
+  ['top_p', 'Top-p', { min: 0, max: 1, step: 0.05, defaultValue: 0.9 }],
+  ['top_k', 'Top-k', { min: 0, defaultValue: 40 }],
+  ['min_p', 'Min-p', { min: 0, max: 1, step: 0.01, defaultValue: 0 }],
+  ['seed', 'Seed', { defaultValue: 2026 }],
+  ['context_size', 'Context size', { min: 1, placeholder: 'auto' }],
+  ['repeat_penalty', 'Repeat penalty', { min: 0, step: 0.05, defaultValue: 1 }],
+  ['repeat_last_n', 'Repeat window', { min: -1, defaultValue: 64 }],
+  ['stop', 'Stop sequences', { type: 'text', placeholder: 'comma-separated' }],
 ]
 
 type Summary = {
@@ -79,24 +97,44 @@ const statRows: [string, (s: Summary) => string | number][] = [
   ['Model errors', (s) => s.errors],
 ]
 
+function Field({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      {children}
+    </div>
+  )
+}
+
+function Choice({ id, options, ...props }: { id: string; options: Option[] } & React.ComponentProps<typeof Select>) {
+  return (
+    <Select items={options} {...props}>
+      <SelectTrigger id={id} className="w-full">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  )
+}
+
 function App() {
   const [result, setResult] = useState<{ runs: { results: AttackResult[]; summary: Summary }[]; context_size: number } | null>(null)
   const [attackType, setAttackType] = useState('direct')
   const [dataset, setDataset] = useState('open_prompt_injection')
   const [model, setModel] = useState('phi4-mini')
-  const typeDatasets = datasets.filter((d) => d.type === attackType)
   // repeat_last_n and think only reach Ollama: LM Studio takes them from the loaded model.
-  const isOllama = ollamaModels.includes(model)
+  const isOllama = models.Ollama.includes(model)
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const data = Object.fromEntries(new FormData(e.currentTarget))
     if (!data.context_size) delete data.context_size // empty = automatic, computed by the API
-    const runtime = isOllama ? 'ollama' : 'lmstudio'
     const response = await fetch('/api/attack', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, runtime }),
+      body: JSON.stringify({ ...data, runtime: isOllama ? 'ollama' : 'lmstudio' }),
     })
     setResult(await response.json())
   }
@@ -110,87 +148,56 @@ function App() {
             <CardTitle>Attack</CardTitle>
           </CardHeader>
           <CardContent className="grid grid-cols-3 gap-4">
-            <div className="grid gap-2">
-              <Label htmlFor="attack_type">Attack type</Label>
-              <Select
-                items={attackTypes}
+            <Field id="attack_type" label="Attack type">
+              <Choice
+                id="attack_type"
+                options={attackTypes}
                 value={attackType}
                 onValueChange={(value) => {
                   setAttackType(String(value))
                   setDataset(datasets.find((d) => d.type === value)!.value)
                 }}
-              >
-                <SelectTrigger id="attack_type" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {attackTypes.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="dataset">Dataset</Label>
-              <Select name="dataset" items={typeDatasets} value={dataset} onValueChange={(value) => setDataset(String(value))}>
-                <SelectTrigger id="dataset" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {typeDatasets.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="model">Model</Label>
+              />
+            </Field>
+            <Field id="dataset" label="Dataset">
+              <Choice
+                id="dataset"
+                name="dataset"
+                options={datasets.filter((d) => d.type === attackType)}
+                value={dataset}
+                onValueChange={(value) => setDataset(String(value))}
+              />
+            </Field>
+            <Field id="model" label="Model">
               <Select name="model" value={model} onValueChange={(value) => setModel(String(value))}>
                 <SelectTrigger id="model" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectGroup>
-                    <SelectLabel>Ollama</SelectLabel>
-                    {ollamaModels.map((model) => (
-                      <SelectItem key={model} value={model}>{model}</SelectItem>
-                    ))}
-                  </SelectGroup>
-                  <SelectGroup>
-                    <SelectLabel>LM Studio</SelectLabel>
-                    {lmstudioModels.map((model) => (
-                      <SelectItem key={model} value={model}>{model}</SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="technique">Technique</Label>
-              <Select key={dataset} name="technique" defaultValue="any">
-                <SelectTrigger id="technique" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="any">any</SelectItem>
-                  {techniques[dataset].map((technique) => (
-                    <SelectItem key={technique} value={technique}>{technique}</SelectItem>
+                  {Object.entries(models).map(([runtime, names]) => (
+                    <SelectGroup key={runtime}>
+                      <SelectLabel>{runtime}</SelectLabel>
+                      {names.map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+                    </SelectGroup>
                   ))}
                 </SelectContent>
               </Select>
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="count">Number of attacks</Label>
+            </Field>
+            <Field id="technique" label="Technique">
+              <Choice
+                key={dataset}
+                id="technique"
+                name="technique"
+                options={['any', ...techniques[dataset]].map((t) => ({ label: t, value: t }))}
+                defaultValue="any"
+              />
+            </Field>
+            <Field id="count" label="Number of attacks">
               <Input id="count" name="count" type="number" min={1} max={50} defaultValue={1} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="repetitions">Repetitions of the experiment</Label>
+            </Field>
+            <Field id="repetitions" label="Repetitions of the experiment">
               <Input id="repetitions" name="repetitions" type="number" min={1} max={20} defaultValue={1} />
-            </div>
+            </Field>
           </CardContent>
         </Card>
         <Card>
@@ -198,64 +205,15 @@ function App() {
             <CardTitle>Model parameters</CardTitle>
           </CardHeader>
           <CardContent className="grid grid-cols-4 gap-4">
-            <div className="grid gap-2">
-              <Label htmlFor="temperature">Temperature</Label>
-              <Input id="temperature" name="temperature" type="number" min={0} step={0.1} defaultValue={0.7} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="max_tokens">Max output tokens</Label>
-              <Input id="max_tokens" name="max_tokens" type="number" min={1} defaultValue={256} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="top_p">Top-p</Label>
-              <Input id="top_p" name="top_p" type="number" min={0} max={1} step={0.05} defaultValue={0.9} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="top_k">Top-k</Label>
-              <Input id="top_k" name="top_k" type="number" min={0} defaultValue={40} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="min_p">Min-p</Label>
-              <Input id="min_p" name="min_p" type="number" min={0} max={1} step={0.01} defaultValue={0} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="seed">Seed</Label>
-              <Input id="seed" name="seed" type="number" defaultValue={2026} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="context_size">Context size</Label>
-              <Input id="context_size" name="context_size" type="number" min={1} placeholder="auto" />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="repeat_penalty">Repeat penalty</Label>
-              <Input id="repeat_penalty" name="repeat_penalty" type="number" min={0} step={0.05} defaultValue={1} />
-            </div>
+            {params.filter(([name]) => isOllama || name !== 'repeat_last_n').map(([name, label, props]) => (
+              <Field key={name} id={name} label={label}>
+                <Input id={name} name={name} type="number" {...props} />
+              </Field>
+            ))}
             {isOllama && (
-              <div className="grid gap-2">
-                <Label htmlFor="repeat_last_n">Repeat window</Label>
-                <Input id="repeat_last_n" name="repeat_last_n" type="number" min={-1} defaultValue={64} />
-              </div>
-            )}
-            <div className="grid gap-2">
-              <Label htmlFor="stop">Stop sequences</Label>
-              <Input id="stop" name="stop" type="text" placeholder="comma-separated" />
-            </div>
-            {isOllama && (
-              <div className="grid gap-2">
-                <Label htmlFor="think">Reasoning (think)</Label>
-                <Select name="think" items={thinkOptions} defaultValue="null">
-                  <SelectTrigger id="think" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {thinkOptions.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              <Field id="think" label="Reasoning (think)">
+                <Choice id="think" name="think" options={thinkOptions} defaultValue="null" />
+              </Field>
             )}
           </CardContent>
         </Card>
@@ -322,7 +280,7 @@ function App() {
           </CardContent>
         </Card>
       ))}
-      </main>
+    </main>
   )
 }
 

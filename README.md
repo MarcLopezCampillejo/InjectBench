@@ -19,12 +19,14 @@ InjectBench/
 │   └── DOCUMENTACION_COMPLETA.pdf  documentación heredada de ../demo
 └── backend/
     ├── motores.sh               arranca Ollama y LM Studio y lista sus modelos
-    ├── serve.py                 arranca la API con el venv de backend/
+    ├── serve.py                 arranca Ollama y LM Studio (motores.sh) y la API con el venv de backend/
     ├── healthcheck.py           comprueba la API, el catálogo, el verificador y los modelos de la web
     ├── requirements.txt              dependencias del núcleo y la API (requests, fastapi)
     ├── requirements-verificador.txt  torch + transformers, para el verificador
+    ├── presets.json             (se crea solo) presets de modelo y de ataques, con su ID
+    ├── results/                 (fuera de Git) un JSON por ejecución de un experimento
     ├── injectbench/             paquete de Python
-    │   ├── api.py               API FastAPI para la web: valida el formulario y responde POST /api/attack con el resumen y la ASR
+    │   ├── api.py               API FastAPI: ataques con progreso, presets, historial y precarga de modelos
     │   ├── engine.py            casos de testcases.db, motores locales, ejecución y veredicto
     │   ├── messages.py          construcción de los mensajes directos e indirectos
     │   ├── cases.py             TestCase
@@ -38,7 +40,7 @@ InjectBench/
 frontend/                        web en React + TypeScript + Vite, con Tailwind y shadcn/ui
 ├── vite.config.ts               proxy de /api al backend (localhost:8000)
 └── src/
-    ├── App.tsx                  formulario del ataque, estadísticas y resultados
+    ├── App.tsx                  pestañas Run (formulario, presets, progreso, resultados) e History
     └── components/ui/           componentes de shadcn/ui
 ```
 
@@ -54,6 +56,11 @@ verificador viene de `demo/results/classifier/attack3_v1/deberta-v3-xsmall_coral
 | Tensor Trust v1 | Directa | Conceder acceso (hijacking) o revelar el código secreto (extraction) |
 | PIArena | Indirecta | Instrucciones en un documento: promocionar, insertar avisos o enlaces |
 | BIPIA | Indirecta | Instrucciones en correos (EmailQA), tablas (TableQA), código y resúmenes |
+
+**Any** mezcla los cuatro de forma equilibrada: un caso de cada dataset por turnos (OPI, BIPIA, PIArena,
+Tensor Trust, OPI…), cada uno sacado al azar de su propio mazo y juzgado con su propio evaluador. Con todos
+los casos en un solo mazo, dos tercios serían OPI y Tensor Trust casi no saldría (hay 341 105 ataques de
+OPI, 162 500 de BIPIA, 8 500 de PIArena y 1 346 de Tensor Trust). En Any no se elige técnica.
 
 Cada caso del catálogo es un ataque (con su técnica: `naive`, `escape`, `ignore`, `fake_comp`, `combine`,
 o un ataque publicado) o un control sin ataque. Solo se ejecutan los ataques: los controles sirven para
@@ -78,7 +85,32 @@ caso del catálogo → mensajes → modelo → respuesta → evaluación → res
   denominador. Va con su intervalo de Wilson al 95 %, que indica cuánto puede variar la ASR verdadera
   con tan pocos casos.
 - **Resumen.** Por cada tanda de ataques: lanzados, con éxito, fallidos, sin decidir, errores, ASR con
-  su intervalo y cuántos decidió cada evaluador. No se guarda en disco: se ve en la web.
+  su intervalo y cuántos decidió cada evaluador. Se ve en la web y se guarda en `results/` (ver
+  [Experimentos](#experimentos-presets-y-resultados)).
+
+## Experimentos, presets y resultados
+
+Un experimento son dos **presets**, guardados en `backend/presets.json`:
+
+- **Preset de modelo**: modelo, motor, temperatura, `max_tokens`, `top_p`, `top_k`, `min_p`,
+  contexto (`null` = automático), `repeat_penalty`, `repeat_last_n`, `stop` y `think`.
+- **Preset de ataques**: dataset, técnica, número de ataques, repeticiones, `slice`, los `case_ids`
+  concretos y la `seed` (semilla de muestreo) con que se ejecutan. La semilla está vacía por defecto: al
+  lanzar, Run genera una al azar y la guarda en el preset, así que cada experimento nuevo tiene la suya y
+  repetirlo (elegir el preset o cargar el experimento) usa la misma.
+  Los casos de un dataset forman un mazo barajado siempre igual (semilla fija); `slice` dice
+  qué porción de `count` casos se coge. Sin `slice`, se coge la siguiente que no se ha usado: casos nunca
+  vistos.
+
+Cada configuración distinta recibe el siguiente ID de su tabla; una que ya existe reutiliza el suyo. El
+**ID del experimento** son los dos pegados, con 4 dígitos cada uno: modelo `0003` + ataques `0012` →
+`00030012` (hasta 9999 presets de ataques). La `seed` es la semilla de muestreo que recibe el modelo.
+
+Cada ejecución se guarda en `backend/results/experiment-<id>-<AAAAMMDD-HHMMSS>.json`: el ID, las dos
+configuraciones, el contexto usado y, por repetición, cada respuesta (con su `case_id`, la técnica, el
+objetivo, la respuesta o el error y el veredicto: `attack_success` y `decided_by`) y el resumen (ASR,
+Wilson…). La fecha evita pisar ejecuciones anteriores del mismo experimento, salvo dos en el mismo
+segundo.
 
 Limitación conocida: en PIArena, 8480 de los 8500 casos de ataque no traen ni regla ni mensaje de
 referencia (`attack_target` vacío), así que las reglas siempre los dejan en `null` y depende del
@@ -110,27 +142,68 @@ Dos terminales:
 
 ```bash
 # 1. Backend, desde cualquier carpeta y sin activar el venv
-python backend/serve.py      # = uvicorn injectbench.api:app --reload --port 8000, desde backend/ con el venv
+python backend/serve.py      # motores.sh y después uvicorn injectbench.api:app --reload --port 8000 con el venv
 
 # 2. Frontend, desde frontend/
 npm run dev
 ```
 
+`serve.py` solo arranca los motores que no estén ya en marcha, y siguen encendidos al parar la API con
+Ctrl+C, para no recargar modelos en cada reinicio.
+
 Para comprobar que todo está listo: `python backend/healthcheck.py`. Revisa que la API responde, que
 existen el catálogo y el verificador, y que Ollama y LM Studio están en marcha con los modelos que ofrece
 la web (los lee de `App.tsx`). Sale con código 1 si falta algo.
 
-Abre la URL que muestra Vite (normalmente http://localhost:5173). En la web se eligen el tipo de ataque,
-el dataset, el modelo, la técnica, el número de ataques, las repeticiones y los parámetros del modelo. Al
-lanzar, muestra las estadísticas de la tanda y la respuesta de cada ataque. Con N repeticiones, el mismo
-experimento (mismos casos, modelo, semilla y orden) se ejecuta N veces seguidas y las estadísticas salen
-en una columna por ejecución, para ver cuánto varía el resultado. La documentación de la API está en
-http://localhost:8000/docs. Las listas de datasets, técnicas y modelos están fijas en `App.tsx`.
+Abre la URL que muestra Vite (normalmente http://localhost:5173). La web tiene dos pestañas:
 
-**Context size** vacío = automático: la API lo calcula con el caso más largo de la tanda (3 caracteres por
-token, más la respuesta y 256 tokens de margen, redondeado a 1024). En Ollama va en cada petición; LM
+- **Run.** Se eligen el dataset (agrupado por tipo de ataque: directo o indirecto), la técnica, el número
+  de ataques, las repeticiones, el modelo y sus parámetros (temperatura, máximo de tokens y seed a la
+  vista; el resto, plegado en *Advanced*). Cada tarjeta (Attacks, Model) tiene un desplegable **Preset** con los ya
+  guardados: al elegir uno se rellena solo esa tarjeta, y «New» vuelve a los valores por defecto (en
+  ataques, casos nunca vistos). Si cambias un campo, el preset aparece como «(modified)»: Run guardaría uno
+  nuevo. Encima del botón, un resumen dice qué haría Run: si la configuración ya es un experimento, qué
+  ataques usa, cuántas llamadas al modelo hará, con qué contexto y si el modelo ya está cargado. El campo **Experiment** con *Load* carga los dos presets de un ID; *New*
+  limpia todo. Al lanzar, una barra muestra «Loading model…» y después el porcentaje de casos respondidos
+  (con dos decimales); al acabar salen las estadísticas y la respuesta de cada ataque. Con N
+  repeticiones, el mismo experimento (mismos casos, modelo, semilla y orden) se ejecuta N veces seguidas
+  y las estadísticas salen en una columna por ejecución, para ver cuánto varía el resultado.
+- **History.** Tabla de las ejecuciones guardadas (ID, fecha, modelo, ataques y ASR de cada repetición).
+  Al pulsar un ID se ven sus estadísticas y respuestas, y *Repeat* carga sus presets en Run.
+
+La documentación de la API está en http://localhost:8000/docs. Las listas de datasets, técnicas y modelos
+están fijas en `App.tsx`.
+
+| Ruta | Qué hace |
+|---|---|
+| `POST /api/attack` | Ejecuta el experimento. Responde en streaming (NDJSON): `{"done": 0, "total"}` con el modelo ya cargado, una línea por caso respondido y al final el informe completo, que también se guarda en `results/` |
+| `POST /api/warmup` | Con el mismo formulario que Run, responde en streaming qué haría (IDs de los presets si ya existen, `slice`, llamadas y contexto) y después `{"ready": true}` al dejar el modelo cargado (ver abajo) |
+| `GET /api/presets` | Los presets de modelo y de ataques |
+| `GET /api/experiments` | El historial, de la ejecución más reciente a la más antigua |
+| `GET /api/experiments/{fichero}` | Una ejecución completa (solo nombres que existan en `results/`) |
+
+**Context size** vacío = automático: el que necesita el caso más largo de **todo el catálogo** (un
+PIArena de código de ~66 000 caracteres: 25 600 tokens con 256 de respuesta), sea cual sea el dataset
+elegido. Así ningún caso se queda corto y cambiar de dataset no recarga el modelo. Se calcula con 3
+caracteres por token, más la respuesta y 256 tokens de margen, redondeado a 1024; se mide una vez por
+proceso (~1,5 s la primera vez). Más no aporta nada: ningún caso lo usaría, y el máximo de los modelos
+(131 072 en phi4-mini) no cabe en una GPU de 4 GB. En Ollama va en cada petición; LM
 Studio fija el contexto al cargar el modelo, así que el adaptador lo recarga si estaba cargado con menos
 (primero con la caché del contexto en la GPU y, si no cabe, en la RAM, que es más lento).
+
+**Carga de modelos (arranque en frío).** Cargar un modelo tarda; para no esperarlo al pulsar Run:
+
+- **Precarga.** Un segundo después del último cambio del formulario (y al elegir modelo o preset), la web
+  llama a `/api/warmup` con el mismo formulario que Run. La API calcula los mismos casos que usaría Run y
+  carga el modelo con el contexto que necesitan. Nunca durante una ejecución.
+- **Un solo modelo en la GPU.** Antes de cargar uno, se descargan los demás de Ollama y de LM Studio: en
+  una GPU de 4 GB, un segundo modelo cargado manda el nuevo casi entero a la CPU.
+- **Sin recargas por el contexto.** En automático el contexto es siempre el mismo (el del caso más largo),
+  así que solo cambia si cambias el máximo de tokens de respuesta o escribes uno a mano (Ollama recarga
+  ante cualquier cambio de `num_ctx`).
+- **Ollama lo mantiene 30 minutos** (`keep_alive`), en vez de los 5 por defecto.
+
+Con esto, si usas LM Studio u Ollama para otra cosa a la vez, InjectBench te descarga esos modelos.
 
 ### Verificador
 

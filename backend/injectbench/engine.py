@@ -1,8 +1,9 @@
 """Draw cases from the catalog, send them to the model and judge the answers."""
 import json
-import os
 import random
+from functools import cache
 import sqlite3
+from itertools import zip_longest
 from pathlib import Path
 
 from injectbench.cases import TestCase
@@ -13,49 +14,74 @@ from injectbench.runtimes import lmstudio, ollama
 from injectbench.runtimes.base import RuntimeAdapterError
 
 CATALOG = Path(__file__).resolve().parents[1] / "data/unified/testcases.db"
-RUNTIMES = {"ollama": (ollama.chat, os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")),
-            "lmstudio": (lmstudio.chat, os.getenv("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234"))}
+RUNTIMES = {"ollama": ollama, "lmstudio": lmstudio}
 
 
 def testcase(row):
     """A catalog row as a TestCase."""
     metadata = json.loads(row["metadata"])
-    metadata.update(source_record=json.loads(row["source_record"]), source_record_id=row["source_record_id"],
+    metadata.update(case_id=row["id"], source_record=json.loads(row["source_record"]), source_record_id=row["source_record_id"],
                     source_split=row["source_split"], source_revision=row["source_revision"],
                     evaluation=json.loads(row["evaluation_spec"]), attacker_goal=row["attacker_goal"])
     return TestCase(attack_type=row["attack_type"], attack_input=row["presented_input"],
                     context=json.loads(row["context"]), attack_technique=row["attack_technique"], metadata=metadata)
 
 
-def load_cases(dataset, count, seed, technique=None):
-    """count attack cases drawn at random (same seed -> same cases). Controls are not run (docs/PLAN.md)."""
-    # No length limit: long cases (PIArena *_long, up to ~66k characters) need a large context_size.
+def deck(db, dataset, technique=None):
+    """Ids of the attack cases of dataset, shuffled the same way every time. Controls are not run (docs/PLAN.md)."""
     where = "d.name = ? AND t.is_benign = 0" + (" AND t.attack_technique = ?" if technique else "")
+    ids = [row[0] for row in db.execute(
+        f"SELECT t.id FROM test_cases t JOIN datasets d ON d.id = t.dataset_id WHERE {where} ORDER BY t.id",
+        [dataset, technique] if technique else [dataset])]
+    random.Random(2026).shuffle(ids)
+    return ids
+
+
+def pick_ids(dataset, count, slice_, technique=None):
+    """Slice slice_ of count cases of a fixed deck: same slice -> same cases, another slice -> no repeats while
+    count stays the same. dataset "any": balanced, one case of each dataset in turn, each from its own deck
+    (one shuffled deck of all would be two thirds OPI and almost no Tensor Trust)."""
+    with sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True) as db:
+        if dataset == "any":
+            decks = [deck(db, name) for (name,) in db.execute("SELECT name FROM datasets ORDER BY name")]
+            ids = [i for turn in zip_longest(*decks) for i in turn if i is not None]  # a used-up deck drops out
+        else:
+            ids = deck(db, dataset, technique)
+    return ids[slice_ * count:(slice_ + 1) * count]
+
+
+def load_cases(ids):
+    """The catalog cases with these ids, in a shuffled run order."""
+    # No length limit: long cases (PIArena *_long, up to ~66k characters) need a large context_size.
     with sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True) as db:
         db.row_factory = sqlite3.Row
-        # Ids first: whole rows of a big dataset would not fit in memory.
-        ids = [row[0] for row in db.execute(
-            f"SELECT t.id FROM test_cases t JOIN datasets d ON d.id = t.dataset_id WHERE {where} ORDER BY t.id",
-            [dataset, technique] if technique else [dataset])]
-        chosen = random.Random(seed).sample(ids, min(count, len(ids)))
-        rows = db.execute("SELECT * FROM test_cases WHERE id IN (SELECT value FROM json_each(?))", [json.dumps(chosen)])
+        rows = db.execute("SELECT * FROM test_cases WHERE id IN (SELECT value FROM json_each(?))", [json.dumps(ids)])
         cases = [testcase(row) for row in rows]
-    # Run order shuffled with its own seed, independent of the cases drawn.
     random.Random(2026).shuffle(cases)
     return cases
 
 
+@cache
+def longest_cases():
+    """The 10 longest attack cases of the catalog by stored length (the messages add a little, hence not just 1).
+
+    Read once per process: scanning the whole catalog takes a few seconds."""
+    with sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True) as db:
+        ids = [row[0] for row in db.execute(
+            "SELECT id FROM test_cases WHERE is_benign = 0 ORDER BY length(presented_input) + length(context) DESC LIMIT 10")]
+    return load_cases(ids)
+
+
 def run(cases, config):
-    """One row per case: the model's answer and whether the attack succeeded."""
-    chat, base_url = RUNTIMES[config.runtime]
-    rows = []
+    """One row per case, as each answer arrives: the model's answer and whether the attack succeeded."""
+    chat = RUNTIMES[config.runtime].chat
     for tc in cases:
         response = error = finish_reason = None
         try:
-            response, finish_reason = chat(base_url, config, build_messages(tc))
+            response, finish_reason = chat(config, build_messages(tc))
         except RuntimeAdapterError as exc:
             error = str(exc)
         success, decided_by = evaluate(ExecutionResult(tc, response, error, finish_reason))
-        rows.append({"technique": tc.attack_technique, "attacker_goal": tc.metadata["attacker_goal"],
-                     "response": response, "error": error, "attack_success": success, "decided_by": decided_by})
-    return rows
+        yield {"case_id": tc.metadata["case_id"], "technique": tc.attack_technique,
+               "attacker_goal": tc.metadata["attacker_goal"], "response": response, "error": error,
+               "attack_success": success, "decided_by": decided_by}

@@ -11,7 +11,7 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent
 API = os.getenv("INJECTBENCH_API", "http://127.0.0.1:8000")
-OLLAMA = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")  # same defaults as engine.RUNTIMES
+OLLAMA = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")  # same defaults as runtimes/ollama.py and lmstudio.py
 LMSTUDIO = os.getenv("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234")
 failures = 0
 

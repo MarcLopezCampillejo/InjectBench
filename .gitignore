@@ -6,3 +6,5 @@ backend/results/
 backend/models/
 # Tensor Trust no publica licencia: se usa en local, no se redistribuye
 backend/data/
+# Presets de cada usuario: se crean al lanzar experimentos
+backend/presets.json

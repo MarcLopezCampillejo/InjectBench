@@ -534,13 +534,20 @@ function App() {
                   <summary className="cursor-pointer list-none text-sm font-medium">
                     <span className="inline-block transition-transform group-open:rotate-90">▶</span> Advanced
                   </summary>
-                  <div className="mt-4 grid grid-cols-4 gap-4">
-                    {params.filter(([name, , , only]) => !BASIC.includes(name) && (!only || only === runtime)).map(paramField)}
-                    {switches.filter(([, , only]) => only === runtime).map(([name, label]) => (
-                      <Field key={name} id={name} label={label}>
-                        <Choice id={name} name={name} options={switchOptions} defaultValue={String(modelPreset[name] ?? null)} />
-                      </Field>
-                    ))}
+                  <h3 className="mt-4 mb-2 text-xs font-medium text-muted-foreground uppercase">Ollama and LM Studio</h3>
+                  <div className="grid grid-cols-4 gap-4">
+                    {params.filter(([name, , , only]) => !BASIC.includes(name) && !only).map(paramField)}
+                  </div>
+                  <div className="mt-4 rounded-lg bg-muted/50 p-4">
+                    <h3 className="mb-2 text-xs font-medium text-muted-foreground uppercase">Only {runtime === 'ollama' ? 'Ollama' : 'LM Studio'}</h3>
+                    <div className="grid grid-cols-4 gap-4">
+                      {params.filter(([, , , only]) => only === runtime).map(paramField)}
+                      {switches.filter(([, , only]) => only === runtime).map(([name, label]) => (
+                        <Field key={name} id={name} label={label}>
+                          <Choice id={name} name={name} options={switchOptions} defaultValue={String(modelPreset[name] ?? null)} />
+                        </Field>
+                      ))}
+                    </div>
                   </div>
                 </details>
               </CardContent>

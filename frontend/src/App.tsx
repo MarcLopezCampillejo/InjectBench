@@ -36,24 +36,43 @@ const models = {
 }
 const modelOptions = Object.entries(models).flatMap(([runtime, names]) => names.map((m) => ({ label: m, value: m, group: runtime })))
 
-const thinkOptions = [
+// Yes/no options; Unset = not sent, the engine decides.
+const switchOptions = [
   { label: 'Unset', value: 'null' },
   { label: 'Yes', value: 'true' },
   { label: 'No', value: 'false' },
 ]
 
+type Runtime = 'ollama' | 'lmstudio'
 const BASIC = ['temperature', 'max_tokens'] // always in sight; the rest under Advanced
-// Model parameters: form name, label and <input> props (type number unless given).
-const params: [string, string, React.ComponentProps<'input'>][] = [
+const unset = 'engine default' // placeholder of an optional field: empty is not sent
+// Model parameters: form name, label, <input> props (type number unless given) and the only engine that takes it, if one.
+const params: [string, string, React.ComponentProps<'input'>, Runtime?][] = [
   ['temperature', 'Temperature', { min: 0, step: 0.1, defaultValue: 0.7 }],
   ['max_tokens', 'Max output tokens', { min: 1, defaultValue: 256 }],
   ['top_p', 'Top-p', { min: 0, max: 1, step: 0.05, defaultValue: 0.9 }],
   ['top_k', 'Top-k', { min: 0, defaultValue: 40 }],
   ['min_p', 'Min-p', { min: 0, max: 1, step: 0.01, defaultValue: 0 }],
+  ['typical_p', 'Typical-p', { min: 0, max: 1, step: 0.05, placeholder: unset }, 'ollama'],
   ['context_size', 'Context size', { min: 1, placeholder: 'auto: longest case' }],
   ['repeat_penalty', 'Repeat penalty', { min: 0, step: 0.05, defaultValue: 1 }],
-  ['repeat_last_n', 'Repeat window', { min: -1, defaultValue: 64 }],
+  ['repeat_last_n', 'Repeat window', { min: -1, defaultValue: 64 }, 'ollama'],
+  ['presence_penalty', 'Presence penalty', { step: 0.1, placeholder: unset }],
+  ['frequency_penalty', 'Frequency penalty', { step: 0.1, placeholder: unset }],
+  ['num_keep', 'Tokens kept (num_keep)', { min: -1, placeholder: unset }, 'ollama'],
   ['stop', 'Stop sequences', { type: 'text', placeholder: 'comma-separated' }],
+  ['num_batch', 'Batch size (num_batch)', { min: 1, placeholder: unset }, 'ollama'],
+  ['num_gpu', 'GPU layers (num_gpu)', { min: -1, placeholder: unset }, 'ollama'],
+  ['main_gpu', 'Main GPU', { min: 0, placeholder: unset }, 'ollama'],
+  ['num_thread', 'CPU threads', { min: 1, placeholder: unset }, 'ollama'],
+  ['eval_batch_size', 'Eval batch size', { min: 1, placeholder: unset }, 'lmstudio'],
+]
+// Yes/no parameters: form name, label and the only engine that takes it.
+const switches: [string, string, Runtime][] = [
+  ['think', 'Reasoning (think)', 'ollama'],
+  ['use_mmap', 'Memory-map (use_mmap)', 'ollama'],
+  ['flash_attention', 'Flash attention', 'lmstudio'],
+  ['offload_kv_cache_to_gpu', 'KV cache on GPU', 'lmstudio'],
 ]
 
 type Summary = {
@@ -101,7 +120,7 @@ const statRows: [string, (s: Summary) => string | number][] = [
 
 function Field({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
   return (
-    <div className="grid content-start gap-2">
+    <div className="grid min-w-0 content-start gap-2">
       <Label htmlFor={id}>{label}</Label>
       {children}
     </div>
@@ -326,8 +345,8 @@ function App() {
     setOpened(await (await fetch(`/api/experiments/${file}`)).json())
   }
 
-  // repeat_last_n and think only reach Ollama: LM Studio takes them from the loaded model.
-  const isOllama = models.Ollama.includes(model)
+  // Each engine shows only the parameters it takes: the hidden ones are not sent.
+  const runtime: Runtime = models.Ollama.includes(model) ? 'ollama' : 'lmstudio'
   const paramField = ([name, label, props]: (typeof params)[number]) => (
     <Field key={name} id={name} label={label}>
       <Input id={name} name={name} type="number" {...props} defaultValue={initial(name, props.defaultValue)} />
@@ -454,7 +473,7 @@ function App() {
                 </div>
               </CardHeader>
               {/* Remounted on a new preset, so its uncontrolled fields start from it. */}
-              <CardContent key={`${attackId}-${loads}`} className="grid grid-cols-5 gap-4">
+              <CardContent key={`${attackId}-${loads}`} className="grid grid-cols-[2fr_2fr_1fr_1fr_1fr] gap-4">
                 <Field id="dataset" label="Dataset">
                   <Choice
                     id="dataset"
@@ -516,12 +535,12 @@ function App() {
                     <span className="inline-block transition-transform group-open:rotate-90">▶</span> Advanced
                   </summary>
                   <div className="mt-4 grid grid-cols-4 gap-4">
-                    {params.filter(([name]) => !BASIC.includes(name) && (isOllama || name !== 'repeat_last_n')).map(paramField)}
-                    {isOllama && (
-                      <Field id="think" label="Reasoning (think)">
-                        <Choice id="think" name="think" options={thinkOptions} defaultValue={String(modelPreset.think ?? null)} />
+                    {params.filter(([name, , , only]) => !BASIC.includes(name) && (!only || only === runtime)).map(paramField)}
+                    {switches.filter(([, , only]) => only === runtime).map(([name, label]) => (
+                      <Field key={name} id={name} label={label}>
+                        <Choice id={name} name={name} options={switchOptions} defaultValue={String(modelPreset[name] ?? null)} />
                       </Field>
-                    )}
+                    ))}
                   </div>
                 </details>
               </CardContent>

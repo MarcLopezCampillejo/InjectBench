@@ -5,13 +5,14 @@ from injectbench.runtimes.base import RuntimeAdapterError, request
 
 BASE_URL = os.getenv("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234")
 THINK_END = "</think>"
+LOAD = ("eval_batch_size", "flash_attention", "offload_kv_cache_to_gpu")  # fixed when LM Studio loads the model
 
 
 def chat(config, messages):
     """(final answer, finish reason) of config.model to messages."""
     if config.think is not None:
         raise ValueError("LM Studio: configure reasoning in the loaded model; think must be null")
-    load(config.model, config.context_size)  # in case something unloaded it since the run began
+    load(config, config.context_size)  # in case something unloaded it since the run began
     # Ministral's template requires alternating user/assistant turns. Preserve
     # consecutive user contents in order inside a single user turn.
     if config.model.split(":", 1)[0].split("/")[-1].lower().startswith("ministral"):
@@ -24,7 +25,8 @@ def chat(config, messages):
         messages = joined
     options = {"temperature": config.temperature, "top_p": config.top_p, "top_k": config.top_k,
                "min_p": config.min_p, "seed": config.seed, "max_tokens": config.max_tokens,
-               "repeat_penalty": config.repeat_penalty, "stop": config.stop}
+               "repeat_penalty": config.repeat_penalty, "presence_penalty": config.presence_penalty,
+               "frequency_penalty": config.frequency_penalty, "stop": config.stop}
     # v0 accepts exactly this messages array; v1 /chat changes its contract.
     data = request("POST", BASE_URL + "/api/v0/chat/completions", json={
         "model": config.model, "messages": messages, "stream": False,
@@ -68,20 +70,25 @@ def unload_others(keep):
             unload(model["loaded_instances"])
 
 
-def load(model_key, context):
-    """LM Studio fixes the context when it loads a model: reload it if it was loaded with less."""
-    model = next((m for m in models() if m["key"] == model_key), None)
+def load(config, context):
+    """LM Studio fixes the context and the LOAD options when it loads a model: reload it if it was loaded
+    with less context or other options."""
+    model = next((m for m in models() if m["key"] == config.model), None)
     if model is None:
         return  # the chat request reports the unknown model
     context = min(context, model["max_context_length"])
+    options = {name: getattr(config, name) for name in LOAD if getattr(config, name) is not None}
     instances = model["loaded_instances"]
-    if instances and all(i["config"]["context_length"] >= context for i in instances):
+    if instances and all(i["config"]["context_length"] >= context
+                         and all(i["config"].get(k) == v for k, v in options.items()) for i in instances):
         return
     unload(instances)  # first: loading again would add a second copy (model:2) in memory
     # parallel 1: the engine runs the cases one by one, and every slot costs GPU memory.
-    body = {"model": model_key, "context_length": context, "parallel": 1}
+    body = {"model": config.model, "context_length": context, "parallel": 1, **options}
     try:
         request("POST", BASE_URL + "/api/v1/models/load", json=body)
     except RuntimeAdapterError:
+        if config.offload_kv_cache_to_gpu is not None:
+            raise  # chosen in the form: not overridden
         # No room on the GPU for this context: keep its KV cache in RAM (slower, but it loads).
         request("POST", BASE_URL + "/api/v1/models/load", json={**body, "offload_kv_cache_to_gpu": False})

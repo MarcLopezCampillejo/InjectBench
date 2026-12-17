@@ -41,6 +41,19 @@ class AttackRequest(BaseModel):
     repeat_last_n: int | None = Field(None, ge=-1)  # Ollama only
     stop: list[str] | None = None
     think: bool | None = None  # Ollama only; None = do not send it
+    # Optional: None = not sent, the engine's default. Ollama only unless marked.
+    typical_p: float | None = Field(None, ge=0, le=1)
+    presence_penalty: float | None = None  # both
+    frequency_penalty: float | None = None  # both
+    num_keep: int | None = Field(None, ge=-1)
+    num_batch: int | None = Field(None, ge=1)  # from here, how Ollama runs the model: a change reloads it
+    num_gpu: int | None = Field(None, ge=-1)
+    main_gpu: int | None = Field(None, ge=0)
+    num_thread: int | None = Field(None, ge=1)
+    use_mmap: bool | None = None
+    eval_batch_size: int | None = Field(None, ge=1)  # LM Studio only, fixed when it loads the model
+    flash_attention: bool | None = None  # LM Studio only
+    offload_kv_cache_to_gpu: bool | None = None  # LM Studio only
     technique: str = "any"
 
     @field_validator("stop", mode="before")
@@ -48,7 +61,7 @@ class AttackRequest(BaseModel):
     def comma_separated(cls, value):
         return [s.strip() for s in value.split(",") if s.strip()] or None
 
-    @field_validator("think", mode="before")
+    @field_validator("think", "use_mmap", "flash_attention", "offload_kv_cache_to_gpu", mode="before")
     @classmethod
     def unset(cls, value):
         return None if value == "null" else value
@@ -62,16 +75,16 @@ ATTACK_FIELDS = {"dataset", "technique", "count", "repetitions", "slice", "seed"
 LOADING = Lock()
 
 
-def load_model(runtime, model, context):
+def load_model(req, context):
     """Load the model alone on the GPU: on 4 GB a second model left loaded pushes it to the CPU.
 
     If an engine is down, nothing is unloaded from it, and each case records the error when it is run."""
     with LOADING:
         for engine in RUNTIMES.values():
             with suppress(RuntimeAdapterError):
-                engine.unload_others(model)
+                engine.unload_others(req.model)
         with suppress(RuntimeAdapterError):
-            RUNTIMES[runtime].load(model, context)
+            RUNTIMES[req.runtime].load(req, context)
 
 
 def choose_cases(req, saved):
@@ -106,7 +119,7 @@ def warmup(req: AttackRequest):
 
     def stream():
         yield json.dumps(plan) + "\n"
-        load_model(req.runtime, req.model, context)
+        load_model(req, context)
         yield json.dumps({"ready": True}) + "\n"
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
@@ -122,8 +135,12 @@ def configs(req, case_ids):
 
 
 def find_id(table, config):
-    """Id of this preset, None if it was never saved."""
-    return next((int(n) for n, saved in table.items() if saved == config), None)
+    """Id of this preset, None if it was never saved.
+
+    A None value is never sent, the same as a field missing: presets saved before a field existed still match."""
+    def sent(c):
+        return {k: v for k, v in c.items() if v is not None}
+    return next((int(n) for n, saved in table.items() if sent(saved) == sent(config)), None)
 
 
 def id_for(table, config):
@@ -180,7 +197,7 @@ def attack(req: AttackRequest):
 
     def progress():
         """{"done": 0} once the model is loaded, one JSON line per answered case, then the whole report."""
-        load_model(req.runtime, req.model, req.context_size)
+        load_model(req, req.context_size)
         yield json.dumps({"done": 0, "total": total}) + "\n"
         runs = []
         # The same experiment again and again (same cases, seed and order) to see how much the outcome varies.

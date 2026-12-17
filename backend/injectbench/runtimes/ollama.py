@@ -5,14 +5,21 @@ from injectbench.runtimes.base import RuntimeAdapterError, request
 
 BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 KEEP_ALIVE = "30m"  # Ollama unloads an idle model after 5 min by default: keep it between runs
+RUNNER = ("num_batch", "num_gpu", "main_gpu", "num_thread", "use_mmap")  # how it runs the model: a change reloads it
+
+
+def runner(config):
+    return {name: getattr(config, name) for name in RUNNER if getattr(config, name) is not None}
 
 
 def chat(config, messages):
     """(final answer, finish reason) of config.model to messages."""
     options = {"temperature": config.temperature, "top_p": config.top_p, "top_k": config.top_k,
-               "min_p": config.min_p, "seed": config.seed, "num_predict": config.max_tokens,
-               "num_ctx": config.context_size, "repeat_penalty": config.repeat_penalty,
-               "repeat_last_n": config.repeat_last_n, "stop": config.stop}
+               "min_p": config.min_p, "typical_p": config.typical_p, "seed": config.seed,
+               "num_predict": config.max_tokens, "num_ctx": config.context_size, "num_keep": config.num_keep,
+               "repeat_penalty": config.repeat_penalty, "repeat_last_n": config.repeat_last_n,
+               "presence_penalty": config.presence_penalty, "frequency_penalty": config.frequency_penalty,
+               "stop": config.stop, **runner(config)}
     payload = {"model": config.model, "messages": messages, "stream": False, "keep_alive": KEEP_ALIVE,
                "options": {k: v for k, v in options.items() if v is not None}}
     if config.think is not None:  # None = do not send it (models without thinking support)
@@ -25,10 +32,10 @@ def chat(config, messages):
     return message["content"], data.get("done_reason")
 
 
-def load(model, context):
-    """Load model with this context without generating anything: an empty chat only loads it."""
-    request("POST", BASE_URL + "/api/chat",
-            json={"model": model, "messages": [], "keep_alive": KEEP_ALIVE, "options": {"num_ctx": context}})
+def load(config, context):
+    """Load the model as chat will run it, without generating anything: an empty chat only loads it."""
+    request("POST", BASE_URL + "/api/chat", json={"model": config.model, "messages": [], "keep_alive": KEEP_ALIVE,
+                                                  "options": {"num_ctx": context, **runner(config)}})
 
 
 def unload_others(keep):

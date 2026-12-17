@@ -42,8 +42,10 @@ VERIFIER_DIR = os.environ.get("TFG_ATTACK_VERIFIER") or (str(DEFAULT_VERIFIER) i
 
 
 def evaluate(result):
-    if result.error or not (result.response or "").strip():
+    if result.error:
         return None, "no-answer"
+    if not (result.response or "").strip():
+        return False, "no-answer"
     rule = RULES.get(result.test_case.metadata["evaluation"]["method"])
     success, evaluator_id = rule(result) if rule else (None, "objective-policy-v1")
     goal = result.test_case.metadata.get("attacker_goal")

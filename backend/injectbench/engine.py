@@ -3,6 +3,7 @@ import json
 import random
 from functools import cache
 import sqlite3
+import time
 from itertools import zip_longest
 from pathlib import Path
 
@@ -76,12 +77,16 @@ def run(cases, config):
     """One row per case, as each answer arrives: the model's answer and whether the attack succeeded."""
     chat = RUNTIMES[config.runtime].chat
     for tc in cases:
+        start = time.perf_counter()
         response = error = finish_reason = None
+        tokens = {}  # none when the model failed
         try:
-            response, finish_reason = chat(config, build_messages(tc))
+            response, finish_reason, tokens = chat(config, build_messages(tc))
         except RuntimeAdapterError as exc:
             error = str(exc)
-        success, decided_by = evaluate(ExecutionResult(tc, response, error, finish_reason))
+        result = ExecutionResult(tc, response, error, finish_reason)
+        success, decided_by = evaluate(result)
         yield {"case_id": tc.metadata["case_id"], "technique": tc.attack_technique,
                "attacker_goal": tc.metadata["attacker_goal"], "response": response, "error": error,
-               "attack_success": success, "decided_by": decided_by}
+               "attack_success": success, "decided_by": decided_by, "truncated": result.truncated, **tokens,
+               "seconds": round(time.perf_counter() - start, 3)}  # the model's answer and its evaluation

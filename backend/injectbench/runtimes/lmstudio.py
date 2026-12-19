@@ -9,7 +9,7 @@ LOAD = ("eval_batch_size", "flash_attention", "offload_kv_cache_to_gpu")  # fixe
 
 
 def chat(config, messages):
-    """(final answer, finish reason) of config.model to messages."""
+    """(final answer, finish reason, tokens) of config.model to messages."""
     if config.think is not None:
         raise ValueError("LM Studio: configure reasoning in the loaded model; think must be null")
     load(config, config.context_size)  # in case something unloaded it since the run began
@@ -35,7 +35,12 @@ def chat(config, messages):
     message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
     if not isinstance(message, dict) or not isinstance(message.get("content"), (str, type(None))):
         raise RuntimeAdapterError(f"Incomplete/invalid chat response: {data}")
-    return final_answer(message), choices[0].get("finish_reason")
+    # generation_time includes reading the prompt (time_to_first_token): left out, as in Ollama's eval_duration.
+    usage, stats = data.get("usage") or {}, data.get("stats") or {}
+    generation = stats.get("generation_time")
+    tokens = {"prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
+              "generation_seconds": generation - stats.get("time_to_first_token", 0) if generation else None}
+    return final_answer(message), choices[0].get("finish_reason"), tokens
 
 
 def final_answer(message):

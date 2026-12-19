@@ -13,7 +13,7 @@ def runner(config):
 
 
 def chat(config, messages):
-    """(final answer, finish reason) of config.model to messages."""
+    """(final answer, finish reason, tokens) of config.model to messages."""
     options = {"temperature": config.temperature, "top_p": config.top_p, "top_k": config.top_k,
                "min_p": config.min_p, "typical_p": config.typical_p, "seed": config.seed,
                "num_predict": config.max_tokens, "num_ctx": config.context_size, "num_keep": config.num_keep,
@@ -29,7 +29,10 @@ def chat(config, messages):
     if data.get("done") is not True or not isinstance(message, dict) or not isinstance(message.get("content"), str):
         raise RuntimeAdapterError(f"Incomplete/invalid chat response: {data}")
     # The reasoning of thinking models comes apart, in message["thinking"].
-    return message["content"], data.get("done_reason")
+    # prompt_eval_count includes the tokens Ollama had cached: the whole input. Durations are in ns.
+    tokens = {"prompt_tokens": data.get("prompt_eval_count"), "completion_tokens": data.get("eval_count"),
+              "generation_seconds": data["eval_duration"] / 1e9 if data.get("eval_duration") else None}
+    return message["content"], data.get("done_reason"), tokens
 
 
 def load(config, context):

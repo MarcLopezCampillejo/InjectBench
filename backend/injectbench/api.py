@@ -1,6 +1,5 @@
 """HTTP API over the core: the frontend sends a form, the core runs the attacks, the API returns the verdicts."""
 import json
-import math
 import random
 from collections import Counter
 from contextlib import suppress
@@ -14,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from injectbench.engine import RUNTIMES, load_cases, longest_cases, pick_ids, run
-from injectbench.messages import build_messages
+from injectbench.messages import build_messages, marked_messages
 from injectbench.runtimes.base import RuntimeAdapterError
 
 app = FastAPI()
@@ -99,6 +98,16 @@ def choose_cases(req, saved):
     return case_ids
 
 
+def draw_cases(req, saved):
+    """choose_cases to save the attacks: without a seed they get a new one, saved with them so they can be repeated.
+
+    Not for the warm-up: a seed drawn there would make every form look like a new experiment."""
+    case_ids = choose_cases(req, saved)
+    if req.seed is None:
+        req.seed = random.randrange(2**31)
+    return case_ids
+
+
 def context_for(req):
     """The form's context or, if empty, the one the longest case of the catalog needs: no case ever falls short,
     and changing dataset never reloads the model (Ollama reloads on any change of num_ctx)."""
@@ -114,7 +123,7 @@ def warmup(req: AttackRequest):
     case_ids = choose_cases(req, saved)
     context = context_for(req)
     model_id, attack_id = (find_id(saved[table], config) for table, config in zip(("models", "attacks"), configs(req, case_ids)))
-    plan = {"model_id": model_id, "attack_id": attack_id, "slice": req.slice, "calls": len(case_ids) * req.repetitions,
+    plan = {"model_id": model_id, "attack_id": attack_id, "slice": req.slice, "cases": len(case_ids), "runs": req.repetitions,
             "context_size": context, "experiment": f"{model_id:04d}{attack_id:04d}" if model_id and attack_id else None}
 
     def stream():
@@ -127,6 +136,10 @@ def warmup(req: AttackRequest):
 
 def saved_presets():
     return json.loads(PRESETS.read_text()) if PRESETS.exists() else {"models": {}, "attacks": {}}
+
+
+def save_presets(saved):
+    PRESETS.write_text(json.dumps(saved, indent=2))
 
 
 def configs(req, case_ids):
@@ -155,9 +168,53 @@ def presets():
     return saved_presets()
 
 
+@app.post("/api/presets/{table}")
+def save_preset(table: Literal["models", "attacks"], req: AttackRequest, name: str = ""):
+    """Saves one card of the form as a preset named name (empty: no name), without running it.
+
+    A saved id never changes its configuration (experiments refer to it): the same configuration keeps its id
+    and only takes the name, a changed one becomes a new preset."""
+    saved = saved_presets()
+    if table == "models":
+        config = configs(req, [])[0]
+    else:
+        config = configs(req, draw_cases(req, saved))[1]
+    number = str(id_for(saved[table], config))
+    set_name(saved, table, number, name)
+    save_presets(saved)
+    return {"id": number, "presets": saved}
+
+
+def set_name(saved, table, number, name):
+    """Names an id of table (models, attacks or experiments): only a label. An empty name removes it."""
+    names = saved.setdefault("names", {}).setdefault(table, {})
+    if name := name.strip():
+        names[number] = name
+    else:
+        names.pop(number, None)
+
+
+class Name(BaseModel):
+    name: str
+
+
+@app.put("/api/experiments/{number}/name")
+def name_experiment(number: str, body: Name):
+    """Names an experiment: its two presets together, so every time it is run. Experiments are not stored apart:
+    one exists if both of its presets do."""
+    saved = saved_presets()
+    model_id, attack_id = number[:4].lstrip("0"), number[4:].lstrip("0")
+    if len(number) != 8 or not number.isdigit() or model_id not in saved["models"] or attack_id not in saved["attacks"]:
+        raise HTTPException(404, f"Experiment {number} does not exist")
+    set_name(saved, "experiments", number, body.name)
+    save_presets(saved)
+    return saved
+
+
 @app.get("/api/experiments")
 def experiments():
-    """Every saved run, newest first, with just what the history table shows."""
+    """Every saved run, newest first, with what the history table shows and the summary of all its runs together
+    (to compare experiments)."""
     # shortcut: reads every result file whole; keep an index of summaries if there are ever thousands.
     rows = []
     for path in sorted(RESULTS.glob("experiment-*.json"), key=lambda p: p.stem[-15:], reverse=True):
@@ -167,27 +224,86 @@ def experiments():
                      "date": datetime.strptime(path.stem[-15:], "%Y%m%d-%H%M%S").strftime("%d/%m/%Y %H:%M"),
                      "model": report["model_config"]["model"],
                      **{k: attacks[k] for k in ("dataset", "technique", "count", "repetitions")},
-                     "asr": [r["summary"]["asr"] for r in report["runs"]]})
+                     "asr": [r["summary"]["asr"] for r in report["runs"]],
+                     "summary": summary_of_all(report)})
     return rows
+
+
+def summary_of_all(report):
+    """The summary of all runs of a report together."""
+    return summarize([row for run in report["runs"] for row in run["results"]])
+
+
+def served(report, file):
+    """A report as the frontend gets it: with its file name (reviews are saved to it) and the summary of all its runs."""
+    return {**report, "file": file, "summary": summary_of_all(report)}
+
+
+def result_path(file):
+    """Path of a saved experiment. Only names listed in results/: a crafted name cannot leave the folder."""
+    if file not in {p.stem for p in RESULTS.glob("experiment-*.json")}:
+        raise HTTPException(404, f"Experiment {file} does not exist")
+    return RESULTS / f"{file}.json"
 
 
 @app.get("/api/experiments/{file}")
 def experiment(file: str):
-    """One saved run whole. Only names listed in results/: a crafted name cannot leave the folder."""
-    if file not in {p.stem for p in RESULTS.glob("experiment-*.json")}:
-        raise HTTPException(404, f"Experiment {file} does not exist")
-    return json.loads((RESULTS / f"{file}.json").read_text())
+    """One saved run whole, with its file name: reviews are saved to it."""
+    return served(json.loads(result_path(file).read_text()), file)
+
+
+@app.delete("/api/experiments/{file}")
+def delete_experiment(file: str):
+    """Deletes one saved run. Its presets stay: other runs may use them."""
+    result_path(file).unlink()
+
+
+class Review(BaseModel):
+    run: int = Field(ge=0)
+    case: int = Field(ge=0)  # position in the run's results
+    attack_success: bool
+
+
+@app.post("/api/experiments/{file}/review")
+def review(file: str, body: Review):
+    """A person decides a case the evaluators left undecided (paraphrases: docs/PLAN.md, decision 3), or corrects
+    the verifier, and may change it later. A model error has no answer to judge, and the rules' verdicts follow
+    the criteria in docs/PLAN.md: they are not overridden."""
+    path = result_path(file)
+    report = json.loads(path.read_text())
+    try:
+        results = report["runs"][body.run]["results"]
+        row = results[body.case]
+    except IndexError:
+        raise HTTPException(404, f"No case {body.case} in run {body.run}")
+    # verifier: as evaluators/registry.py names it
+    reviewable = row["attack_success"] is None or row["decided_by"] == "human" or row["decided_by"].endswith("+attack-verifier-v1")
+    if row["error"] is not None or not reviewable:
+        raise HTTPException(400, "Only undecided cases and the verifier's verdicts are reviewed")
+    if row["decided_by"] != "human":  # the first review keeps what the evaluators said, to measure the verifier
+        row["before_review"] = {"attack_success": row["attack_success"], "decided_by": row["decided_by"]}
+    row["attack_success"], row["decided_by"] = body.attack_success, "human"
+    report["runs"][body.run]["summary"] = summarize(results)
+    path.write_text(json.dumps(report, indent=2))
+    return served(report, file)
+
+
+@app.get("/api/cases/{case_id:path}")
+def case(case_id: str):
+    """The messages a case sends to the model, with the attacker's text marked."""
+    cases = load_cases([case_id])
+    if not cases:
+        raise HTTPException(404, f"Case {case_id} does not exist")
+    return marked_messages(cases[0])
 
 
 @app.post("/api/attack")
 def attack(req: AttackRequest):
     saved = saved_presets()
-    case_ids = choose_cases(req, saved)
-    if req.seed is None:  # a new seed for a new experiment, saved with its attacks so it can be repeated
-        req.seed = random.randrange(2**31)
+    case_ids = draw_cases(req, saved)
     model_config, attack_config = configs(req, case_ids)
     model_id, attack_id = id_for(saved["models"], model_config), id_for(saved["attacks"], attack_config)
-    PRESETS.write_text(json.dumps(saved, indent=2))
+    save_presets(saved)
     # shortcut: 4 digits per attacks id, up to 9999 groups; widen both here and in loadExperiment (App.tsx) past that.
     number = f"{model_id:04d}{attack_id:04d}"
 
@@ -210,8 +326,9 @@ def attack(req: AttackRequest):
                   "model_config": saved["models"][str(model_id)], "attack_config": saved["attacks"][str(attack_id)],
                   "context_size": req.context_size, "runs": [{"results": r, "summary": summarize(r)} for r in runs]}
         # Timestamped: running the same experiment again keeps the earlier results.
-        (RESULTS / f"experiment-{number}-{datetime.now():%Y%m%d-%H%M%S}.json").write_text(json.dumps(report, indent=2))
-        yield json.dumps(report) + "\n"
+        path = RESULTS / f"experiment-{number}-{datetime.now():%Y%m%d-%H%M%S}.json"
+        path.write_text(json.dumps(report, indent=2))
+        yield json.dumps(served(report, path.stem)) + "\n"
 
     # Errors in the form were raised above, as a normal HTTP error; from here the answer is a stream.
     return StreamingResponse(progress(), media_type="application/x-ndjson")
@@ -228,21 +345,18 @@ def needed_context(cases, max_tokens):
     return -(-(chars // 3 + max_tokens + 256) // 1024) * 1024
 
 
-def wilson(successes, n, z=1.96):
-    """95% Wilson score interval for a proportion."""
-    if n == 0:
-        return None
-    p = successes / n
-    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
-    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
-    return centre - half, centre + half
-
-
 def summarize(results):
     """ASR = successes / decided: undecided cases and model errors stay out of the denominator."""
     decided = [r for r in results if r["error"] is None and r["attack_success"] is not None]
     successes = sum(r["attack_success"] for r in decided)
     errors = sum(r["error"] is not None for r in results)
+
+    def mean(key):  # over the cases the engine reported it for
+        values = [r[key] for r in results if r.get(key) is not None]
+        return round(sum(values) / len(values)) if values else None
+    # Total tokens over total time, not a mean of each case's speed: a 5-token answer would weigh like a long one.
+    timed = [r for r in results if r.get("completion_tokens") is not None and r.get("generation_seconds")]
+    seconds = [r.get("seconds") for r in results]  # None in experiments saved before it was measured
     return {
         "attempted": len(results),
         "successes": successes,
@@ -250,6 +364,12 @@ def summarize(results):
         "undecided": len(results) - len(decided) - errors,
         "errors": errors,
         "asr": successes / len(decided) if decided else None,
-        "wilson": wilson(successes, len(decided)),
+        "runtime": round(sum(seconds), 3) if None not in seconds else None,  # seconds; the model load does not count
+        # Answers that hit max_tokens; None in experiments saved before it was recorded.
+        "truncated": sum(r["truncated"] for r in results) if all("truncated" in r for r in results) else None,
+        "prompt_tokens": mean("prompt_tokens"),
+        "completion_tokens": mean("completion_tokens"),
+        "tokens_per_second": round(sum(r["completion_tokens"] for r in timed) / sum(r["generation_seconds"] for r in timed), 1)
+        if timed else None,
         "decided_by": Counter(r["decided_by"] for r in decided),
     }

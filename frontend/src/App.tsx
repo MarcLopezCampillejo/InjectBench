@@ -325,6 +325,7 @@ type Job = {
   done: number
   total: number
   runs: number
+  started: number | null // when its model loaded (API clock)
   elapsed: number | null // seconds since its model loaded
   file: string | null // where it was saved, once finished
   error: string | null
@@ -332,6 +333,8 @@ type Job = {
   cancel: boolean // asked to stop: it does after the case it is on
 }
 const ACTIVE = ['queued', 'loading', 'running']
+// A job's id starts again at 1 when the API restarts: with its start it names one run only.
+const jobKey = (job: Job) => `${job.id}-${job.started}`
 // Time left: the average time per case so far, times the cases left.
 const etaText = (job: Job) => {
   if (!job.done || job.elapsed === null) return ''
@@ -616,7 +619,7 @@ function App() {
   const [tab, setTab] = useState('run')
   const [jobs, setJobs] = useState<Job[]>([]) // the queue of the API, and what it ran since it started
   const [sending, setSending] = useState(false) // Run pressed, waiting for the API to queue it
-  const live = useRef<{ id: number; rows: AttackResult[] }>({ id: 0, rows: [] }) // answers of the job running
+  const live = useRef<{ key: string; rows: AttackResult[] }>({ key: '', rows: [] }) // answers of the job running
   const [liveRows, setLiveRows] = useState<AttackResult[]>([])
   const seen = useRef<Record<number, string>>({}) // last status seen of each job: to notice when one finishes
   const [dataset, setDataset] = useState('open_prompt_injection')
@@ -692,7 +695,10 @@ function App() {
     setJobs(list)
     const running = list.find((j) => j.status === 'running')
     if (!running) return
-    if (running.id !== live.current.id) live.current = { id: running.id, rows: [] }
+    if (jobKey(running) !== live.current.key) {
+      live.current = { key: jobKey(running), rows: [] }
+      setLiveRows([]) // not the last job's answers under this one's title
+    }
     const { rows } = await (await fetch(`/api/jobs/${running.id}?since=${live.current.rows.length}`)).json()
     if (rows.length) {
       live.current.rows = [...live.current.rows, ...rows]
@@ -1086,7 +1092,7 @@ function App() {
             </Card>
           )}
           {/* The answers as they arrive: a broken configuration shows in the first cases, not at the end. */}
-          {current?.status === 'running' && live.current.id === current.id && liveRows.length > 0 && (
+          {current?.status === 'running' && live.current.key === jobKey(current) && liveRows.length > 0 && (
             <Card className="mt-6">
               <CardHeader>
                 <CardTitle>Cases so far</CardTitle>

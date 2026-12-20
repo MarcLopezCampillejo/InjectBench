@@ -1,2 +1,4 @@
 requests>=2.31
 fastapi>=0.100
+uvicorn
+httpx  # TestClient of tests/test_api.py

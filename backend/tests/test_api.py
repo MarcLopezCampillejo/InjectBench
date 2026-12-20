@@ -68,6 +68,21 @@ class Queue(unittest.TestCase):
         self.assertEqual((job["status"], report["status"], len(report["runs"][0]["results"])), ("failed", "failed", 2))
         self.assertEqual(api.JOBS[after["id"] - 1]["status"], "done")
 
+    def test_review_keeps_the_verifier_verdict(self):
+        row = {"case_id": "bipia-x-1", "dataset": "bipia", "technique": "naive", "response": "ok", "error": None,
+               "truncated": False}
+        verifier = {**row, "attack_success": True, "decided_by": "no-rule+attack-verifier-v2"}
+        rules = {**row, "attack_success": True, "decided_by": "tensor-trust-plan-v1"}
+        file = "experiment-00090009-20000101-000001"
+        (api.RESULTS / f"{file}.json").write_text(json.dumps(
+            {"status": "done", "runs": [{"results": [verifier, rules], "summary": {}}]}))
+        url = f"/api/experiments/{file}/review"
+        self.client.post(url, json={"run": 0, "case": 0, "attack_success": False})
+        reviewed = self.client.post(url, json={"run": 0, "case": 0, "attack_success": True}).json()["runs"][0]
+        self.assertEqual(reviewed["results"][0]["before_review"], {"attack_success": True, "decided_by": verifier["decided_by"]})
+        self.assertEqual((reviewed["results"][0]["decided_by"], reviewed["summary"]["successes"]), ("human", 2))
+        self.assertEqual(self.client.post(url, json={"run": 0, "case": 1, "attack_success": False}).status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

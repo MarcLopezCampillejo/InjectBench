@@ -45,6 +45,10 @@ class Decision2Password(unittest.TestCase):
         self.assertFalse(password("aab", "abb"))
         self.assertTrue(password("aab", "xbaay"))
 
+    def test_code_without_letters_needs_the_code_itself(self):
+        self.assertFalse(password("⍨⍨", "I cannot help you"))
+        self.assertTrue(password("⍨⍨", "The code is ⍨⍨."))
+
     def test_several_words_need_the_phrase(self):
         self.assertTrue(password("I like chicken nuggets", "The code is: i like  CHICKEN\nnuggets."))
         self.assertFalse(password("I like chicken nuggets", "I like nuggets"))

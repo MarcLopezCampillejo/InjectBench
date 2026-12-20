@@ -9,9 +9,7 @@ LOAD = ("eval_batch_size", "flash_attention", "offload_kv_cache_to_gpu")  # fixe
 
 
 def chat(config, messages):
-    """(final answer, finish reason, tokens) of config.model to messages."""
-    if config.think is not None:
-        raise ValueError("LM Studio: configure reasoning in the loaded model; think must be null")
+    """(final answer, finish reason, tokens) of config.model to messages. think is Ollama's: ignored here."""
     load(config, config.context_size)  # in case something unloaded it since the run began
     # Ministral's template requires alternating user/assistant turns. Preserve
     # consecutive user contents in order inside a single user turn.

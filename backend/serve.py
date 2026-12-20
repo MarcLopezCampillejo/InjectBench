@@ -9,4 +9,5 @@ PYTHON = str(BACKEND / ".venv/bin/python")
 os.chdir(BACKEND)  # uvicorn finds the injectbench package from here
 subprocess.run(["./motores.sh"])  # starts each engine only if it is not running yet; they outlive the API
 # exec replaces this process with uvicorn: Ctrl+C stops it cleanly.
-os.execv(PYTHON, [PYTHON, "-m", "uvicorn", "injectbench.api:app", "--reload", "--port", "8000"])
+# No --reload: a restart would cut the experiment running and forget the queue. Restart by hand after a change.
+os.execv(PYTHON, [PYTHON, "-m", "uvicorn", "injectbench.api:app", "--port", "8000"])

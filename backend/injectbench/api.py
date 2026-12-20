@@ -30,7 +30,7 @@ async def lifespan(app):
         report = json.loads(path.read_text())
         if report.get("status") == "running":
             report["status"] = "interrupted"
-            path.write_text(json.dumps(report, indent=2))
+            write_json(path, report)
     Thread(target=worker, daemon=True).start()
     yield
 
@@ -164,7 +164,7 @@ def saved_presets():
 
 
 def save_presets(saved):
-    PRESETS.write_text(json.dumps(saved, indent=2))
+    write_json(PRESETS, saved)
 
 
 def configs(req, case_ids):
@@ -315,7 +315,7 @@ def review(file: str, body: Review):
         row["before_review"] = {"attack_success": row["attack_success"], "decided_by": row["decided_by"]}
     row["attack_success"], row["decided_by"] = body.attack_success, "human"
     report["runs"][body.run]["summary"] = summarize(results)
-    path.write_text(json.dumps(report, indent=2))
+    write_json(path, report)
     return served(report, file)
 
 
@@ -444,11 +444,16 @@ def execute(job, req, cases):
 
 
 def save(path, report, runs):
-    """Writes the report with the runs so far. Through a temporary file: a crash mid-write leaves the last copy."""
+    """Writes the report with the runs so far."""
     # shortcut: rewrites the whole file at each case; fine for thousands of cases, append to a .jsonl past that.
     report["runs"] = [{"results": r, "summary": summarize(r)} for r in runs if r]
+    write_json(path, report)
+
+
+def write_json(path, data):
+    """Through a temporary file: a crash mid-write leaves the last copy, never a cut file."""
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(report, indent=2))
+    temporary.write_text(json.dumps(data, indent=2))
     os.replace(temporary, path)
 
 

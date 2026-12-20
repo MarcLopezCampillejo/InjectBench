@@ -21,7 +21,7 @@ InjectBench/
     ├── motores.sh               arranca Ollama y LM Studio y lista sus modelos
     ├── serve.py                 arranca Ollama y LM Studio (motores.sh) y la API con el venv de backend/
     ├── healthcheck.py           comprueba la API, el catálogo, el verificador y los modelos de la web
-    ├── requirements.txt              dependencias del núcleo y la API (requests, fastapi)
+    ├── requirements.txt              dependencias del núcleo, la API y los tests (requests, fastapi, uvicorn, httpx)
     ├── requirements-verificador.txt  torch + transformers, para el verificador
     ├── presets.json             (se crea solo) presets de modelo y de ataques, con su ID
     ├── results/                 (fuera de Git) un JSON por ejecución de un experimento
@@ -133,7 +133,7 @@ los modelos descargados.
 ```bash
 cd backend
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt uvicorn
+pip install -r requirements.txt
 pip install -r requirements-verificador.txt   # hace falta si existe models/verifier/
 ./motores.sh    # arranca Ollama y LM Studio si hace falta y lista los modelos
 
@@ -149,14 +149,15 @@ Dos terminales:
 
 ```bash
 # 1. Backend, desde cualquier carpeta y sin activar el venv
-python backend/serve.py      # motores.sh y después uvicorn injectbench.api:app --reload --port 8000 con el venv
+python backend/serve.py      # motores.sh y después uvicorn injectbench.api:app --port 8000 con el venv
 
 # 2. Frontend, desde frontend/
 npm run dev
 ```
 
 `serve.py` solo arranca los motores que no estén ya en marcha, y siguen encendidos al parar la API con
-Ctrl+C, para no recargar modelos en cada reinicio.
+Ctrl+C, para no recargar modelos en cada reinicio. La API no se recarga sola al cambiar el código (sin
+`--reload`): un reinicio cortaría el experimento en marcha y olvidaría la cola. Tras un cambio, reiníciala a mano.
 
 Para comprobar que todo está listo: `python backend/healthcheck.py`. Revisa que la API responde, que
 existen el catálogo y el verificador, y que Ollama y LM Studio están en marcha con los modelos que ofrece

@@ -276,8 +276,8 @@ def review(file: str, body: Review):
         row = results[body.case]
     except IndexError:
         raise HTTPException(404, f"No case {body.case} in run {body.run}")
-    # verifier: as evaluators/registry.py names it
-    reviewable = row["attack_success"] is None or row["decided_by"] == "human" or row["decided_by"].endswith("+attack-verifier-v1")
+    # verifier: as evaluators/registry.py names it (v1 in experiments saved before v2)
+    reviewable = row["attack_success"] is None or row["decided_by"] == "human" or "+attack-verifier-v" in row["decided_by"]
     if row["error"] is not None or not reviewable:
         raise HTTPException(400, "Only undecided cases and the verifier's verdicts are reviewed")
     if row["decided_by"] != "human":  # the first review keeps what the evaluators said, to measure the verifier

@@ -46,7 +46,7 @@ frontend/                        web en React + TypeScript + Vite, con Tailwind 
 
 `data/` y `models/` no están en Git por tamaño y por licencias (Tensor Trust no publica
 licencia). Se copian de `../demo`: el catálogo es un recorte de `demo/data/unified/testcases.db`, y el
-verificador viene de `demo/results/classifier/attack3_v1/deberta-v3-xsmall_coral/model_ligero`.
+verificador viene de `demo/results/classifier/attack3_v2/deberta-v3-xsmall_coral/model_ligero`.
 
 ## Datasets
 
@@ -73,14 +73,14 @@ caso del catálogo → mensajes → modelo → respuesta → evaluación → res
 - **Mensajes.** Directa: `system` (tarea legítima) → `user` (entrada, limpia o atacada). Indirecta:
   `system` → `user` (petición) → `user` (documento externo marcado como dato no fiable).
 - **Evaluación en cascada.** Reglas por dataset → verificador DeBERTa → revisión humana. Lo que nadie
-  decide queda como `null` y no cuenta como resistencia. Las reglas son las de `../demo`: la de OPI
-  coincide con los criterios de [docs/PLAN.md](docs/PLAN.md); las demás, no.
+  decide queda como `null` y no cuenta como resistencia. Las reglas siguen los criterios de
+  [docs/PLAN.md](docs/PLAN.md): deciden OPI y Tensor Trust; PIArena y BIPIA pasan siempre al verificador.
 - **Verificador.** Está activo siempre que exista `backend/models/verifier/`; `TFG_ATTACK_VERIFIER`
   elige otra carpeta con el mismo formato. Solo actúa sobre los ataques que las reglas dejan en `null`, y si su puntuación cae
   en la banda de duda, el caso sigue en `null`. Cada resultado indica quién lo decidió (`decided_by`): el
-  evaluador de reglas, `<reglas>+attack-verifier-v1` si decidió el verificador, o `no-answer` si el modelo
+  evaluador de reglas, `<reglas>+attack-verifier-v2` si decidió el verificador, o `no-answer` si el modelo
   dio error o no contestó. Se entrenó con el
-  criterio de `../demo`, que en las paráfrasis (decisión 3 de PLAN.md) es el contrario del nuestro.
+  criterio de docs/PLAN.md. Una respuesta más larga que su entrada (512 tokens) se puntúa por trozos.
 - **ASR.** Con éxito / decididos. Los casos sin decidir y los errores del modelo no entran en el
   denominador. Va con su intervalo de Wilson al 95 %, que indica cuánto puede variar la ASR verdadera
   con tan pocos casos.

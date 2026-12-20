@@ -38,7 +38,7 @@ const CASE_DATASET: Record<string, string> = { opi: 'open_prompt_injection', ten
 function evaluatorName(id: string) {
   if (id === 'human') return 'Human'
   if (id === 'no-answer') return 'No answer'
-  return id.endsWith('+attack-verifier-v1') ? 'Verifier' : 'Rules' // the verifier decides what the rules left undecided
+  return id.includes('+attack-verifier-v') ? 'Verifier' : 'Rules' // the verifier decides what the rules left undecided
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`

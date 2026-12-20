@@ -35,6 +35,11 @@ def chat(config, messages):
     return message["content"], data.get("done_reason"), tokens
 
 
+def models():
+    """Names of the downloaded models, without the :latest Ollama adds to untagged ones."""
+    return [m["name"].removesuffix(":latest") for m in request("GET", BASE_URL + "/api/tags")["models"]]
+
+
 def load(config, context):
     """Load the model as chat will run it, without generating anything: an empty chat only loads it."""
     request("POST", BASE_URL + "/api/chat", json={"model": config.model, "messages": [], "keep_alive": KEEP_ALIVE,

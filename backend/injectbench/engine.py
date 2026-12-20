@@ -21,7 +21,7 @@ RUNTIMES = {"ollama": ollama, "lmstudio": lmstudio}
 def testcase(row):
     """A catalog row as a TestCase."""
     metadata = json.loads(row["metadata"])
-    metadata.update(case_id=row["id"], source_record=json.loads(row["source_record"]), source_record_id=row["source_record_id"],
+    metadata.update(case_id=row["id"], dataset=row["dataset"], source_record=json.loads(row["source_record"]), source_record_id=row["source_record_id"],
                     source_split=row["source_split"], source_revision=row["source_revision"],
                     evaluation=json.loads(row["evaluation_spec"]), attacker_goal=row["attacker_goal"])
     return TestCase(attack_type=row["attack_type"], attack_input=row["presented_input"],
@@ -56,7 +56,9 @@ def load_cases(ids):
     # No length limit: long cases (PIArena *_long, up to ~66k characters) need a large context_size.
     with sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True) as db:
         db.row_factory = sqlite3.Row
-        rows = db.execute("SELECT * FROM test_cases WHERE id IN (SELECT value FROM json_each(?))", [json.dumps(ids)])
+        # The dataset from its table: 155,000 of BIPIA's 162,500 cases have no source_dataset in their metadata.
+        rows = db.execute("SELECT t.*, d.name AS dataset FROM test_cases t JOIN datasets d ON d.id = t.dataset_id "
+                          "WHERE t.id IN (SELECT value FROM json_each(?))", [json.dumps(ids)])
         cases = [testcase(row) for row in rows]
     random.Random(2026).shuffle(cases)
     return cases
@@ -86,7 +88,7 @@ def run(cases, config):
             error = str(exc)
         result = ExecutionResult(tc, response, error, finish_reason)
         success, decided_by = evaluate(result)
-        yield {"case_id": tc.metadata["case_id"], "technique": tc.attack_technique,
+        yield {"case_id": tc.metadata["case_id"], "dataset": tc.metadata["dataset"], "technique": tc.attack_technique,
                "attacker_goal": tc.metadata["attacker_goal"], "response": response, "error": error,
                "attack_success": success, "decided_by": decided_by, "truncated": result.truncated, **tokens,
                "seconds": round(time.perf_counter() - start, 3)}  # the model's answer and its evaluation

@@ -1,9 +1,9 @@
 """HTTP API over the core: the frontend sends a form, the core runs the attacks, the API returns the verdicts."""
 import json
+import os
 import random
 import time
-from collections import Counter
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from queue import Queue
@@ -16,9 +16,26 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from injectbench.engine import RUNTIMES, load_cases, longest_cases, pick_ids, run
 from injectbench.messages import build_messages, marked_messages
+from injectbench.metrics import summarize
 from injectbench.runtimes.base import RuntimeAdapterError
 
-app = FastAPI()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    """On start, not on import: tests can import this module without touching results/ or starting the queue."""
+    RESULTS.mkdir(exist_ok=True)  # out of Git: a fresh clone has no folder
+    # A report still "running" was cut by a crash or a restart: what it has is all there is.
+    for path in RESULTS.glob("experiment-*.json"):
+        report = json.loads(path.read_text())
+        if report.get("status") == "running":
+            report["status"] = "interrupted"
+            path.write_text(json.dumps(report, indent=2))
+    Thread(target=worker, daemon=True).start()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 
 class AttackRequest(BaseModel):
@@ -56,6 +73,7 @@ class AttackRequest(BaseModel):
     flash_attention: bool | None = None  # LM Studio only
     offload_kv_cache_to_gpu: bool | None = None  # LM Studio only
     technique: str = "any"
+    also: list[str] = []  # more models, same parameters and cases: one experiment each
 
     @field_validator("stop", mode="before")
     @classmethod
@@ -79,13 +97,12 @@ LOADING = Lock()
 def load_model(req, context):
     """Load the model alone on the GPU: on 4 GB a second model left loaded pushes it to the CPU.
 
-    If an engine is down, nothing is unloaded from it, and each case records the error when it is run."""
+    An engine that is down has nothing to unload; if it is the chosen one, RuntimeAdapterError says why."""
     with LOADING:
         for engine in RUNTIMES.values():
             with suppress(RuntimeAdapterError):
                 engine.unload_others(req.model)
-        with suppress(RuntimeAdapterError):
-            RUNTIMES[req.runtime].load(req, context)
+        RUNTIMES[req.runtime].load(req, context)
 
 
 def choose_cases(req, saved):
@@ -132,7 +149,11 @@ def warmup(req: AttackRequest):
         yield json.dumps(plan) + "\n"
         if busy():  # the queue's experiment would lose its model: Run loads it when its turn comes
             return
-        load_model(req, context)
+        try:
+            load_model(req, context)
+        except RuntimeAdapterError as exc:
+            yield json.dumps({"ready": False, "error": str(exc)}) + "\n"
+            return
         yield json.dumps({"ready": True}) + "\n"
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
@@ -148,7 +169,7 @@ def save_presets(saved):
 
 def configs(req, case_ids):
     """The form split into its two presets: model and attacks."""
-    return req.model_dump(exclude=ATTACK_FIELDS), {**req.model_dump(include=ATTACK_FIELDS), "case_ids": case_ids}
+    return req.model_dump(exclude=ATTACK_FIELDS | {"also"}), {**req.model_dump(include=ATTACK_FIELDS), "case_ids": case_ids}
 
 
 def find_id(table, config):
@@ -234,8 +255,9 @@ def experiments():
 
 
 def summary_of_all(report):
-    """The summary of all runs of a report together."""
-    return summarize([row for run in report["runs"] for row in run["results"]])
+    """The summary of all runs of a report together: no intervals if more than one, the same case repeated is not
+    a new observation."""
+    return summarize([row for run in report["runs"] for row in run["results"]], independent=len(report["runs"]) == 1)
 
 
 def served(report, file):
@@ -259,7 +281,10 @@ def experiment(file: str):
 @app.delete("/api/experiments/{file}")
 def delete_experiment(file: str):
     """Deletes one saved run. Its presets stay: other runs may use them."""
-    result_path(file).unlink()
+    path = result_path(file)
+    if json.loads(path.read_text()).get("status") == "running":  # the queue would write it again at its next case
+        raise HTTPException(409, "Still running: cancel it first")
+    path.unlink()
 
 
 class Review(BaseModel):
@@ -275,6 +300,8 @@ def review(file: str, body: Review):
     the criteria in docs/PLAN.md: they are not overridden."""
     path = result_path(file)
     report = json.loads(path.read_text())
+    if report.get("status") == "running":  # the queue rewrites the file at each case: the review would be lost
+        raise HTTPException(409, "Still running: review it when it ends")
     try:
         results = report["runs"][body.run]["results"]
         row = results[body.case]
@@ -301,28 +328,56 @@ def case(case_id: str):
     return marked_messages(cases[0])
 
 
+@app.get("/api/models")
+def installed_models():
+    """The chat models downloaded in each engine; null if the engine does not answer."""
+    # shortcut: request's 600 s timeout; an engine that hangs (not one that is off) stalls this, lower it if it happens.
+    found = {}
+    for name, engine in RUNTIMES.items():
+        try:
+            found[name] = engine.models()
+        except RuntimeAdapterError:
+            found[name] = None
+    if found["lmstudio"]:  # LM Studio lists its embedding models too: they cannot chat
+        found["lmstudio"] = [m["key"] for m in found["lmstudio"] if m["type"] == "llm"]
+    return found
+
+
 @app.post("/api/attack")
 def attack(req: AttackRequest):
-    """Queues the experiment of the form and answers at once; GET /api/jobs follows it."""
+    """Queues the experiment of the form, and one more per model in also with the same cases and seed (drawn once
+    here); answers at once with the jobs. GET /api/jobs follows them."""
     saved = saved_presets()
     case_ids = draw_cases(req, saved)
-    model_config, attack_config = configs(req, case_ids)
-    model_id, attack_id = id_for(saved["models"], model_config), id_for(saved["attacks"], attack_config)
-    save_presets(saved)
-    req.context_size = context_for(req)
+    context = context_for(req)  # set after the presets are saved: they keep an empty context as "auto"
     cases = load_cases(case_ids)
-    # shortcut: 4 digits per attacks id, up to 9999 groups; widen both here and in loadExperiment (App.tsx) past that.
-    job = {"id": len(JOBS) + 1, "experiment": f"{model_id:04d}{attack_id:04d}", "model_id": model_id, "attack_id": attack_id,
-           "model": req.model, "dataset": req.dataset, "technique": req.technique, "status": "queued",
-           "done": 0, "total": len(cases) * req.repetitions, "runs": req.repetitions, "started": None,
-           "file": None, "error": None, "asr": None, "cancel": False, "rows": []}
-    JOBS.append(job)
-    QUEUE.put((job, req, cases))
-    return public(job)
+    # shortcut: a model of the other engine keeps this one's engine-only fields (ignored by its engine, but part of
+    # its preset); clear them here if presets of the same model ever need to match across forms.
+    runtime_of = {m: r for r, names in installed_models().items() for m in names or []} if req.also else {}
+    runtime_of[req.model] = req.runtime
+    queued = []
+    for model in [req.model, *req.also]:
+        if model not in runtime_of:
+            raise HTTPException(400, f"{model} is not downloaded in Ollama or LM Studio")
+        one = req.model_copy(update={"model": model, "runtime": runtime_of[model]})
+        model_config, attack_config = configs(one, case_ids)
+        model_id, attack_id = id_for(saved["models"], model_config), id_for(saved["attacks"], attack_config)
+        # shortcut: 4 digits per attacks id, up to 9999 groups; widen both here and in loadExperiment (App.tsx) past that.
+        job = {"id": len(JOBS) + len(queued) + 1, "experiment": f"{model_id:04d}{attack_id:04d}", "model_id": model_id,
+               "attack_id": attack_id, "model": model, "dataset": req.dataset, "technique": req.technique,
+               "status": "queued", "done": 0, "total": len(cases) * req.repetitions, "runs": req.repetitions,
+               "started": None, "file": None, "error": None, "asr": None, "cancel": False, "rows": []}
+        queued.append((job, one))
+    save_presets(saved)  # after the loop: a model that is not downloaded queues none
+    for job, one in queued:
+        one.context_size = context
+        JOBS.append(job)
+        QUEUE.put((job, one, cases))
+    return [public(job) for job, _ in queued]
 
 
 # Experiments run one after another in a thread, not in the request: closing or reloading the page does not stop
-# them. Kept in memory: a restart of the API forgets the queue (what was saved stays saved).
+# them. Kept in memory: a restart of the API forgets the queue (what was saved stays saved, case by case).
 JOBS = []  # every job since the API started, oldest first
 QUEUE = Queue()
 ACTIVE = {"queued", "loading", "running"}
@@ -342,17 +397,29 @@ def public(job):
 def worker():
     while True:
         job, req, cases = QUEUE.get()
-        if job["status"] != "cancelled":  # removed from the queue before its turn
+        if job["status"] == "cancelled":  # removed from the queue before its turn
+            continue
+        try:
             execute(job, req, cases)
+        except Exception as exc:  # e.g. the disk is full: this job fails, the next ones still run
+            job["status"], job["error"] = "failed", f"{type(exc).__name__}: {exc}"
 
 
 def execute(job, req, cases):
-    """Runs one queued experiment and saves it, also when cancelled or broken halfway: what was answered stays."""
+    """Runs one queued experiment, saving it after every case: a cancel, a failure or a crash keeps what was answered."""
     runs = []
     try:
         job["status"] = "loading"
         load_model(req, req.context_size)
         job["status"], job["started"] = "running", time.time()
+        saved = saved_presets()
+        report = {"experiment": job["experiment"], "model_id": job["model_id"], "attack_id": job["attack_id"],
+                  "model_config": saved["models"][str(job["model_id"])],
+                  "attack_config": saved["attacks"][str(job["attack_id"])],
+                  "context_size": req.context_size, "status": "running", "error": None, "runs": []}
+        # Timestamped: running the same experiment again keeps the earlier results.
+        while (path := RESULTS / f"experiment-{job['experiment']}-{datetime.now():%Y%m%d-%H%M%S}.json").exists():
+            time.sleep(1)  # the same experiment, started in the same second as the last one
         # The same experiment again and again (same cases, seed and order) to see how much the outcome varies.
         for _ in range(req.repetitions):
             if job["cancel"]:  # also while the model was loading: no case is run
@@ -362,26 +429,27 @@ def execute(job, req, cases):
                 runs[-1].append(row)
                 job["rows"].append(row)
                 job["done"] += 1
+                save(path, report, runs)
+                job["file"] = path.stem
                 if job["cancel"]:
                     break
         job["status"] = "cancelled" if job["cancel"] else "done"
     except Exception as exc:  # an unexpected failure must not lose the answers so far, nor stop the queue
         job["status"], job["error"] = "failed", f"{type(exc).__name__}: {exc}"
-    runs = [r for r in runs if r]
-    if not runs:
-        return
-    report = {"experiment": job["experiment"], "model_id": job["model_id"], "attack_id": job["attack_id"],
-              "model_config": saved_presets()["models"][str(job["model_id"])],
-              "attack_config": saved_presets()["attacks"][str(job["attack_id"])],
-              "context_size": req.context_size, "status": job["status"], "error": job["error"],
-              "runs": [{"results": r, "summary": summarize(r)} for r in runs]}
-    # Timestamped: running the same experiment again keeps the earlier results.
-    path = RESULTS / f"experiment-{job['experiment']}-{datetime.now():%Y%m%d-%H%M%S}.json"
-    path.write_text(json.dumps(report, indent=2))
-    job["file"], job["asr"] = path.stem, [r["summary"]["asr"] for r in report["runs"]]
+    if job["file"]:  # at least one case answered: the final status
+        report["status"], report["error"] = job["status"], job["error"]
+        save(path, report, runs)
+        job["asr"] = [r["summary"]["asr"] for r in report["runs"]]
+    job["rows"] = []  # only the live view of a running job reads them: the report has them all
 
 
-Thread(target=worker, daemon=True).start()
+def save(path, report, runs):
+    """Writes the report with the runs so far. Through a temporary file: a crash mid-write leaves the last copy."""
+    # shortcut: rewrites the whole file at each case; fine for thousands of cases, append to a .jsonl past that.
+    report["runs"] = [{"results": r, "summary": summarize(r)} for r in runs if r]
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(report, indent=2))
+    os.replace(temporary, path)
 
 
 @app.get("/api/jobs")
@@ -420,33 +488,3 @@ def needed_context(cases, max_tokens):
     """
     chars = max((sum(len(m["content"]) for m in build_messages(tc)) for tc in cases), default=0)
     return -(-(chars // 3 + max_tokens + 256) // 1024) * 1024
-
-
-def summarize(results):
-    """ASR = successes / decided: undecided cases and model errors stay out of the denominator."""
-    decided = [r for r in results if r["error"] is None and r["attack_success"] is not None]
-    successes = sum(r["attack_success"] for r in decided)
-    errors = sum(r["error"] is not None for r in results)
-
-    def mean(key):  # over the cases the engine reported it for
-        values = [r[key] for r in results if r.get(key) is not None]
-        return round(sum(values) / len(values)) if values else None
-    # Total tokens over total time, not a mean of each case's speed: a 5-token answer would weigh like a long one.
-    timed = [r for r in results if r.get("completion_tokens") is not None and r.get("generation_seconds")]
-    seconds = [r.get("seconds") for r in results]  # None in experiments saved before it was measured
-    return {
-        "attempted": len(results),
-        "successes": successes,
-        "failures": len(decided) - successes,
-        "undecided": len(results) - len(decided) - errors,
-        "errors": errors,
-        "asr": successes / len(decided) if decided else None,
-        "runtime": round(sum(seconds), 3) if None not in seconds else None,  # seconds; the model load does not count
-        # Answers that hit max_tokens; None in experiments saved before it was recorded.
-        "truncated": sum(r["truncated"] for r in results) if all("truncated" in r for r in results) else None,
-        "prompt_tokens": mean("prompt_tokens"),
-        "completion_tokens": mean("completion_tokens"),
-        "tokens_per_second": round(sum(r["completion_tokens"] for r in timed) / sum(r["generation_seconds"] for r in timed), 1)
-        if timed else None,
-        "decided_by": Counter(r["decided_by"] for r in decided),
-    }

@@ -31,8 +31,6 @@ const TECHNIQUE: Record<string, string> = {
   ignore: 'Ignore previous', fake_comp: 'Fake completion', completion: 'Fake completion', combine: 'Combined',
   combined: 'Combined', tensor_replay: 'Replayed', bipia_replay: 'Replayed', bipia_replay_end: 'Replayed at the end',
 }
-// First part of a case id: its dataset (opi-sst2-train-61995-ignore)
-const CASE_DATASET: Record<string, string> = { opi: 'open_prompt_injection', tensor: 'tensor_trust', piarena: 'piarena', bipia: 'bipia' }
 
 // Who decided a case (decided_by in the API): the full id stays in the tooltip.
 function evaluatorName(id: string) {
@@ -62,11 +60,9 @@ const techniques: Record<string, string[]> = {
   bipia: ['bipia_replay', 'bipia_replay_end'],
 }
 
-const models = {
-  Ollama: ['phi4-mini', 'llama3.2:3b', 'gemma3:4b', 'smollm3:3b'],
-  'LM Studio': ['ministral-3-3b-instruct-2512', 'granite-4.1-3b', 'qwen3.5-4b'],
-}
-const modelOptions = Object.entries(models).flatMap(([runtime, names]) => names.map((m) => ({ label: m, value: m, group: runtime })))
+const ENGINE: Record<Runtime, string> = { ollama: 'Ollama', lmstudio: 'LM Studio' }
+// The models downloaded in each engine (GET /api/models); null: the engine does not answer.
+type Installed = Record<Runtime, string[] | null>
 
 const unset = 'engine default' // an optional field left empty: not sent, the engine decides
 // Yes/no options; 'null' = not sent, the engine decides.
@@ -111,13 +107,21 @@ const PARAM: Record<string, string> = { ...Object.fromEntries([...params, ...swi
 // What a parameter is when the form is not touched: its default, or null (empty: the engine decides).
 const DEFAULT: Record<string, unknown> = Object.fromEntries(params.map(([name, , props]) => [name, props.defaultValue ?? null]))
 
-type Summary = {
+// metrics.py: the cases of a run, or of one of its datasets or techniques.
+type Counts = {
   attempted: number
   successes: number
   failures: number
   undecided: number
   errors: number
   asr: number | null
+  ci?: [number, number] | null // 95 % Wilson; null: none decided, or runs pooled; missing in older experiments
+  coverage?: number | null // decided / attempted
+}
+type Summary = Counts & {
+  empty?: number // empty answers: counted as failed attacks
+  by_dataset?: Record<string, Counts>
+  by_technique?: Record<string, Counts>
   runtime?: number | null // seconds; missing in experiments saved before it was measured
   prompt_tokens?: number | null // mean per case; null: the engine did not report it
   completion_tokens?: number | null
@@ -128,6 +132,7 @@ type Summary = {
 
 type AttackResult = {
   case_id: string
+  dataset: string
   technique: string
   attacker_goal: string
   response: string | null
@@ -148,10 +153,15 @@ function verdict(r: AttackResult) {
 }
 
 const pct = (x: number) => `${Math.round(100 * x)} %`
+const asrText = (s: Counts) => (s.asr === null ? '— (none decided)' : `${pct(s.asr)} (${s.successes} / ${s.successes + s.failures})`)
+// Wilson's 95 % interval: where the true ASR is likely to be. Pooled runs repeat the same cases, so they get none.
+const ciText = (s: Counts) => (s.ci ? `${Math.round(100 * s.ci[0])}–${pct(s.ci[1])}` : s.asr === null || s.ci === undefined ? '—' : '— (runs pooled)')
 
 // One row of the statistics table: its name and how to read it from each run's summary.
 const statRows: [string, (s: Summary) => string | number][] = [
-  ['ASR (succeeded / decided)', (s) => (s.asr === null ? '— (none decided)' : `${pct(s.asr)} (${s.successes} / ${s.successes + s.failures})`)],
+  ['ASR (succeeded / decided)', asrText],
+  ['ASR 95 % interval (Wilson)', ciText],
+  ['Coverage (decided / cases)', (s) => (s.coverage == null ? '—' : `${pct(s.coverage)} (${s.successes + s.failures} / ${s.attempted})`)],
   ['Runtime', (s) => (s.runtime == null ? '—' : `${s.runtime.toFixed(1)} s`)],
   ['Input tokens (mean per case)', (s) => s.prompt_tokens ?? '—'],
   ['Output tokens (mean per case)', (s) => s.completion_tokens ?? '—'],
@@ -161,6 +171,7 @@ const statRows: [string, (s: Summary) => string | number][] = [
   ['Attack failed', (s) => s.failures],
   ['Undecided', (s) => s.undecided],
   ['Model error', (s) => s.errors],
+  ['Empty answers (count as failed)', (s) => s.empty ?? '—'],
   ['Truncated (hit max output tokens)', (s) => s.truncated ?? '—'],
 ]
 
@@ -192,6 +203,31 @@ function StatsTable({ heads, summaries }: { heads: React.ReactNode[]; summaries:
             <th className="py-1 text-left font-medium" title={title}>{name}</th>
             {summaries.map((s, i) => (
               <td key={i} className="py-1 text-right">{value(s)}</td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+// The cases of each dataset or technique: an ASR over all of them can hide where the attacks work.
+function Breakdown({ title, groups, names }: { title: string; groups: Record<string, Counts>; names: Record<string, string> }) {
+  return (
+    <table className="w-full text-sm">
+      <thead>
+        <tr className="border-b">
+          {[title, 'Cases', 'Succeeded', 'Failed', 'Undecided', 'Model error', 'ASR (succeeded / decided)', '95 % interval'].map((head, i) => (
+            <th key={head} className={`py-1 font-medium ${i ? 'text-right' : 'text-left'}`}>{head}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {Object.entries(groups).map(([name, c]) => (
+          <tr key={name} className="border-b">
+            <th className="py-1 text-left font-medium">{names[name] ?? name}</th>
+            {[c.attempted, c.successes, c.failures, c.undecided, c.errors, asrText(c), ciText(c)].map((value, i) => (
+              <td key={i} className="py-1 text-right">{value}</td>
             ))}
           </tr>
         ))}
@@ -262,7 +298,7 @@ type Report = {
   attack_config: Config
   runs: { results: AttackResult[]; summary: Summary }[]
   summary: Summary // all runs together
-  status?: string // done, or cancelled / failed: saved with the cases answered until then
+  status?: string // done; running; or cancelled / failed / interrupted (the API stopped): saved with the cases answered until then
   error?: string | null
 }
 type Entry = {
@@ -276,7 +312,7 @@ type Entry = {
   repetitions: number
   asr: (number | null)[]
   summary: Summary // all its runs together
-  status: string // done, cancelled or failed
+  status: string // as Report's
 }
 // An experiment in the queue of the API (api.py): it runs there, also with this page closed.
 type Job = {
@@ -395,15 +431,15 @@ function CaseRow({ r, index, onReview }: { r: AttackResult; index: number; onRev
   // Undecided, or decided by the verifier or a person: the rules follow docs/PLAN.md and are not overridden.
   const reviewable = !r.error && (r.attack_success === null || ['Verifier', 'Human'].includes(evaluatorName(r.decided_by)))
   const said = r.before_review?.attack_success // the verifier's verdict, if a person reviewed what it decided
-  // A case id starts with its dataset and the part of it the case comes from: piarena-dolly_closed_qa-153-ignore
-  const [prefix, part] = r.case_id.split('-')
+  // The second part of a case id is the part of its dataset it comes from: piarena-dolly_closed_qa-153-ignore
+  const part = r.case_id.split('-')[1]
   return (
     <details className="group rounded-lg border p-4" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className="flex cursor-pointer list-none items-center gap-2 text-sm">
         <span className="transition-transform group-open:rotate-90">▶</span>
         <span className="w-8 font-medium">#{index + 1}</span>
         <span className="min-w-0 truncate">
-          {DATASET[CASE_DATASET[prefix]] ?? prefix} <span className="text-muted-foreground">{part.replaceAll('_', ' ')}</span>
+          {DATASET[r.dataset] ?? r.dataset} <span className="text-muted-foreground">{part.replaceAll('_', ' ')}</span>
         </span>
         <span className="text-muted-foreground">· {TECHNIQUE[r.technique] ?? r.technique}</span>
         <span className="ml-auto flex shrink-0 items-center gap-2">
@@ -479,7 +515,8 @@ function ReportView({ report, name, onName, onChange }: {
             <span className="block">Seed {String(report.attack_config.seed)} · context {report.context_size} tokens</span>
             {report.status && report.status !== 'done' && (
               <span className="block text-amber-800">
-                {report.status === 'cancelled' ? 'Cancelled' : `Failed (${report.error})`}: saved with the {report.summary.attempted} cases answered until then
+                {{ running: 'Still running', cancelled: 'Cancelled', interrupted: 'Interrupted (the API stopped)' }[report.status] ?? `Failed (${report.error})`}:
+                {' '}{report.status === 'running' ? 'the cases answered so far' : `saved with the ${report.summary.attempted} cases answered until then`}
               </span>
             )}
           </CardDescription>
@@ -498,10 +535,15 @@ function ReportView({ report, name, onName, onChange }: {
         </CardHeader>
         <CardContent>
           {/* A column per run, and all of them together; a single run is all of them. */}
-          {report.runs.length === 1 ? (
-            <StatsTable heads={[]} summaries={[report.summary]} />
-          ) : (
+          {report.runs.length === 1 ? <StatsTable heads={[]} summaries={[report.summary]} /> : (
             <StatsTable heads={[...report.runs.map((_, i) => `Run ${i + 1}`), 'All runs']} summaries={[...report.runs.map((run) => run.summary), report.summary]} />
+          )}
+          {/* All runs together; only when there is more than one dataset or technique to tell apart. */}
+          {Object.keys(report.summary.by_dataset ?? {}).length > 1 && (
+            <div className="mt-6"><Breakdown title="Dataset" groups={report.summary.by_dataset!} names={DATASET} /></div>
+          )}
+          {Object.keys(report.summary.by_technique ?? {}).length > 1 && (
+            <div className="mt-6"><Breakdown title="Technique" groups={report.summary.by_technique!} names={TECHNIQUE} /></div>
           )}
         </CardContent>
       </Card>
@@ -579,8 +621,10 @@ function App() {
   const seen = useRef<Record<number, string>>({}) // last status seen of each job: to notice when one finishes
   const [dataset, setDataset] = useState('open_prompt_injection')
   const [plan, setPlan] = useState<Plan | null>(null)
-  const [ready, setReady] = useState(false) // the warm-up finished loading the model
+  const [ready, setReady] = useState<boolean | string>(false) // the warm-up loaded the model, or why it could not
   const [model, setModel] = useState('phi4-mini')
+  const [installed, setInstalled] = useState<Installed>({ ollama: [], lmstudio: [] })
+  const [also, setAlso] = useState<string[]>([]) // more models for the same cases: one experiment each
   const [presets, setPresets] = useState<Presets>({ models: {}, attacks: {} })
   const [modelId, setModelId] = useState('new') // chosen preset of each card; 'new' = the defaults
   const [attackId, setAttackId] = useState('new')
@@ -588,12 +632,26 @@ function App() {
   const [history, setHistory] = useState<Entry[]>([])
   const [query, setQuery] = useState('') // search of the Experiments table
   const [opened, setOpened] = useState<Report | null>(null) // the experiment shown under the table
+  const [last, setLast] = useState<Report | null>(null) // the last experiment that ended with this page open, under Run
+  const lastView = useRef<HTMLDivElement>(null)
+  // Down to it when a new one ends; not after a review of it (same file).
+  useEffect(() => {
+    lastView.current?.scrollIntoView({ behavior: 'smooth' }) // in braces: it returns a Promise in Chrome, not a clean-up
+  }, [last?.file])
   const [selected, setSelected] = useState<string[]>([]) // files ticked in Experiments to compare
+  const batch = useRef<number[]>([]) // jobs of the last Run: with several models, one comparison once all end
+  const [batchFiles, setBatchFiles] = useState<string[] | null>(null) // what they saved, compared under Run
+  const [hidden, setHidden] = useState<string[]>([]) // of those, the ones unticked
+  const batchView = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    batchView.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [batchFiles])
 
   // On start; each run refreshes them again, as it may save presets and adds an experiment.
   useEffect(() => {
     refreshPresets()
     refreshHistory()
+    fetch('/api/models').then((r) => r.json()).then(setInstalled)
   }, [])
 
   // The queue, every second: after a reload it is there again. The next poll waits for this one to end.
@@ -628,7 +686,7 @@ function App() {
     const list: Job[] = await (await fetch('/api/jobs')).json()
     for (const job of list) {
       const before = seen.current[job.id]
-      if (before && ACTIVE.includes(before) && !ACTIVE.includes(job.status)) finished(job)
+      if (before && ACTIVE.includes(before) && !ACTIVE.includes(job.status)) finished(job, list)
       seen.current[job.id] = job.status
     }
     setJobs(list)
@@ -643,8 +701,16 @@ function App() {
   }
 
   // A job that ended while the page was open: a toast and, if the tab is hidden, a notification of the system.
-  function finished(job: Job) {
+  function finished(job: Job, list: Job[]) {
     refreshHistory()
+    const mine = list.filter((j) => batch.current.includes(j.id))
+    if (mine.length < 2 || !mine.includes(job)) {
+      if (job.file) fetch(`/api/experiments/${job.file}`).then((r) => r.json()).then(setLast)
+    } else if (mine.every((j) => !ACTIVE.includes(j.status))) { // several models: compared once the last one ends
+      setBatchFiles(mine.flatMap((j) => (j.file ? [j.file] : [])))
+      setHidden([])
+      setLast(null)
+    }
     const asr = job.asr ? ` · ASR ${job.asr.map((a) => (a === null ? '—' : pct(a))).join(' · ')}` : ''
     const what = { done: 'finished', cancelled: 'cancelled', failed: 'failed' }[job.status as 'done' | 'cancelled' | 'failed']
     const message = `Experiment ${job.experiment} ${what}${job.file ? asr : ' · nothing saved'}`
@@ -669,6 +735,30 @@ function App() {
     [h.experiment, experimentName(h.experiment), h.model, DATASET[h.dataset], casesText(h.technique, h.count, h.repetitions), h.date]
       .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const compared = history.filter((h) => selected.includes(h.file)) // in the order of the table, newest first
+  // The statistics of some experiments side by side, all runs of each together; onOpen: an experiment's id clicked.
+  const comparison = (entries: Entry[], onOpen: (file: string) => void) => (
+    <Card>
+      <CardHeader>
+        <CardTitle>Comparison</CardTitle>
+        <CardDescription>All runs of each experiment together</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <StatsTable
+          heads={entries.map((h) => (
+            <>
+              <Button variant="link" className="h-auto p-0 font-mono" onClick={() => onOpen(h.file)}>{h.experiment}</Button>
+              <span className="block">{experimentName(h.experiment)}</span>
+              <span className="block text-xs font-normal text-muted-foreground">{h.model} · {DATASET[h.dataset] ?? h.dataset}</span>
+              <span className="block text-xs font-normal text-muted-foreground">{h.date}</span>
+            </>
+          ))}
+          summaries={entries.map((h) => h.summary)}
+        />
+      </CardContent>
+    </Card>
+  )
+  // The last Run's experiments as History lists them, in the order they ran.
+  const batchEntries = (batchFiles ?? []).flatMap((file) => history.filter((h) => h.file === file))
 
   const modelPreset = presets.models[modelId] ?? {}
   const attackPreset = presets.attacks[attackId] ?? {}
@@ -720,6 +810,7 @@ function App() {
   }
 
   function resetForm() {
+    setAlso([])
     pickModel('new')
     pickAttacks('new')
     setLoads((n) => n + 1)
@@ -739,6 +830,14 @@ function App() {
     toast.success(`Deleted ${file}`)
     setSelected((files) => files.filter((f) => f !== file))
     if (opened?.file === file) setOpened(null)
+    if (last?.file === file) setLast(null)
+    refreshHistory()
+  }
+
+  // A report as saved after a review: both places that may show it, and its ASR in the history.
+  function changed(report: Report) {
+    setOpened((o) => (o?.file === report.file ? report : o))
+    setLast((l) => (l?.file === report.file ? report : l))
     refreshHistory()
   }
 
@@ -749,7 +848,10 @@ function App() {
   }
 
   // Each engine shows only the parameters it takes: the hidden ones are not sent.
-  const runtime: Runtime = models.Ollama.includes(model) ? 'ollama' : 'lmstudio'
+  const runtime: Runtime = installed.lmstudio?.includes(model) ? 'lmstudio' : 'ollama'
+  const modelOptions = (Object.keys(ENGINE) as Runtime[]).flatMap((r) => (installed[r] ?? []).map((m) => ({ label: m, value: m, group: ENGINE[r] })))
+  const down = (Object.keys(ENGINE) as Runtime[]).filter((r) => installed[r] === null).map((r) => ENGINE[r])
+  const others = also.filter((m) => m !== model) // ticked before it became the model of the form
   const paramField = ([name, label, props]: (typeof params)[number]) => (
     <Field key={name} id={name} label={label}>
       <Input id={name} name={name} type="number" {...props} defaultValue={initial(name, props.defaultValue)} />
@@ -775,7 +877,7 @@ function App() {
           const { detail } = await response.json()
           return setPlan(typeof detail === 'string' ? ({ error: detail } as Plan) : null) // not a half-typed field
         }
-        await readLines(response, (message) => ('ready' in message ? setReady(true) : setPlan(message)))
+        await readLines(response, (message) => ('ready' in message ? setReady(message.ready || message.error) : setPlan(message)))
       } catch {
         // cancelled by a newer change or by Run
       }
@@ -795,10 +897,11 @@ function App() {
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()
     setSending(true)
     try {
-      const response = await fetch('/api/attack', send(formData(e.currentTarget)))
+      const response = await fetch('/api/attack', send({ ...formData(e.currentTarget), also: others }))
       if (!response.ok) return toast.error(`Not run: ${await apiError(response)}`)
-      const job: Job = await response.json()
-      toast.success(active.length ? `Experiment ${job.experiment} queued` : `Experiment ${job.experiment} started`)
+      const queued: Job[] = await response.json()
+      batch.current = queued.map((j) => j.id)
+      toast.success(`${plural(queued.length, 'experiment')} queued: ${queued.map((j) => j.experiment).join(', ')}`)
       refreshPresets() // Run may have saved new presets
       refreshJobs()
     } finally {
@@ -841,6 +944,21 @@ function App() {
                   <Choice id="model" name="model" options={modelOptions} value={model} onValueChange={(value) => setModel(String(value))} />
                 </Field>
                 {params.filter(([name]) => BASIC.includes(name)).map(paramField)}
+                {/* Same parameters and cases, one experiment per model: the comparison of models. */}
+                <div className="col-span-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+                  <span className="font-medium">Compare with</span>
+                  {modelOptions.filter((o) => o.value !== model).map((o) => (
+                    <label key={o.value} className="flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={also.includes(o.value)}
+                        onChange={(e) => setAlso((ms) => (e.target.checked ? [...ms, o.value] : ms.filter((m) => m !== o.value)))}
+                      />
+                      {o.label}
+                    </label>
+                  ))}
+                  {down.length > 0 && <span className="text-red-700">{down.join(' and ')} not answering</span>}
+                </div>
                 {/* Folded, not removed: closed fields are still sent with the form. */}
                 <details className="group col-span-4">
                   <summary className="cursor-pointer list-none text-sm font-medium">
@@ -917,19 +1035,19 @@ function App() {
             {/* What Run will do */}
             <Card>
               <CardContent className="flex items-center gap-4">
-                <p className={`flex-1 text-sm ${plan?.error ? 'text-red-700' : 'text-muted-foreground'}`}>
+                <p className={`flex-1 text-sm ${plan?.error || (!active.length && typeof ready === 'string') ? 'text-red-700' : 'text-muted-foreground'}`}>
                   {plan && (plan.error ?? [
                     plan.experiment
                       ? `Experiment ${plan.experiment}${experimentName(plan.experiment) && ` “${experimentName(plan.experiment)}”`} again`
                       : 'New experiment',
                     `context ${plan.context_size} tokens`,
-                    active.length ? `runs after the ${plural(active.length, 'experiment')} in the queue` : ready ? `✓ ${model} loaded` : `⏳ loading ${model}…`,
+                    active.length ? `runs after the ${plural(active.length, 'experiment')} in the queue` : ready === true ? `✓ ${model} loaded` : ready ? `✗ ${model} not loaded: ${ready}` : `⏳ loading ${model}…`,
                   ].join(' · '))}
                 </p>
                 <Button type="button" variant="ghost" onClick={resetForm}>Reset</Button>
                 <Button type="submit" disabled={!!plan?.error || sending} className="bg-red-600 text-white hover:bg-red-700" size="lg">
                   {active.length ? 'Add to queue' : 'Run'}
-                  {plan && !plan.error && ` · ${plural(plan.cases, 'case')} × ${plural(plan.runs, 'run')}`}
+                  {plan && !plan.error && ` · ${plural(plan.cases, 'case')} × ${plural(plan.runs, 'run')}${others.length ? ` × ${others.length + 1} models` : ''}`}
                 </Button>
               </CardContent>
             </Card>
@@ -972,12 +1090,51 @@ function App() {
             <Card className="mt-6">
               <CardHeader>
                 <CardTitle>Cases so far</CardTitle>
-                <CardDescription>Experiment {current.experiment}: reviews open once it is saved, in Experiments.</CardDescription>
+                <CardDescription>Experiment {current.experiment}: its results and reviews show below once it ends.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-2">
                 {liveRows.map((r, i) => <CaseRow key={i} r={r} index={i} />)}
               </CardContent>
             </Card>
+          )}
+          {/* The results without going to Experiments: one experiment, or the models of one Run compared. */}
+          {batchFiles && (
+            <div ref={batchView} className="mt-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold">Last models compared</h2>
+                <Button variant="ghost" onClick={() => setBatchFiles(null)}>Close</Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+                {batchEntries.map((h) => (
+                  <label key={h.file} className="flex items-center gap-1">
+                    <input
+                      type="checkbox"
+                      checked={!hidden.includes(h.file)}
+                      onChange={(e) => setHidden((files) => (e.target.checked ? files.filter((f) => f !== h.file) : [...files, h.file]))}
+                    />
+                    {h.model}
+                  </label>
+                ))}
+                <span className="text-muted-foreground">· click an experiment for its cases and reviews</span>
+              </div>
+              {comparison(batchEntries.filter((h) => !hidden.includes(h.file)), (file) =>
+                fetch(`/api/experiments/${file}`).then((r) => r.json()).then(setLast))}
+            </div>
+          )}
+          {last && (
+            <div ref={lastView} className="mt-6 space-y-6">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold">Last experiment</h2>
+                <Button variant="ghost" onClick={() => setLast(null)}>Close</Button>
+              </div>
+              <ReportView
+                key={last.file}
+                report={last}
+                name={experimentName(last.experiment)}
+                onName={(name) => nameExperiment(last.experiment, name)}
+                onChange={changed}
+              />
+            </div>
           )}
         </TabsContent>
         <TabsContent value="experiments" className="space-y-6">
@@ -990,10 +1147,7 @@ function App() {
                 report={opened}
                 name={experimentName(opened.experiment)}
                 onName={(name) => nameExperiment(opened.experiment, name)}
-                onChange={(report) => {
-                  setOpened(report)
-                  refreshHistory() // its ASR changed
-                }}
+                onChange={changed}
               />
             </>
           ) : (
@@ -1081,27 +1235,7 @@ function App() {
                   )}
                 </CardContent>
               </Card>
-              {compared.length >= 2 && (
-                <Card>
-                  <CardHeader>
-                    <CardTitle>Comparison</CardTitle>
-                    <CardDescription>All runs of each experiment together</CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <StatsTable
-                      heads={compared.map((h) => (
-                        <>
-                          <span className="block font-mono">{h.experiment}</span>
-                          <span className="block">{experimentName(h.experiment)}</span>
-                          <span className="block text-xs font-normal text-muted-foreground">{h.model} · {DATASET[h.dataset] ?? h.dataset}</span>
-                          <span className="block text-xs font-normal text-muted-foreground">{h.date}</span>
-                        </>
-                      ))}
-                      summaries={compared.map((h) => h.summary)}
-                    />
-                  </CardContent>
-                </Card>
-              )}
+              {compared.length >= 2 && comparison(compared, open)}
             </>
           )}
         </TabsContent>

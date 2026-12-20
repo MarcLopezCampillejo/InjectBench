@@ -29,6 +29,7 @@ InjectBench/
     │   ├── api.py               API FastAPI: ataques con progreso, presets, historial y precarga de modelos
     │   ├── engine.py            casos de testcases.db, motores locales, ejecución y veredicto
     │   ├── messages.py          construcción de los mensajes directos e indirectos
+    │   ├── metrics.py           ASR, intervalo de Wilson, cobertura y desgloses
     │   ├── cases.py             TestCase
     │   ├── results.py           respuesta del modelo a un caso, la entrada de los evaluadores
     │   ├── runtimes/            Ollama y LM Studio
@@ -82,10 +83,14 @@ caso del catálogo → mensajes → modelo → respuesta → evaluación → res
   dio error o no contestó. Se entrenó con el
   criterio de docs/PLAN.md. Una respuesta más larga que su entrada (512 tokens) se puntúa por trozos.
 - **ASR.** Con éxito / decididos. Los casos sin decidir y los errores del modelo no entran en el
-  denominador. Va con su intervalo de Wilson al 95 %, que indica cuánto puede variar la ASR verdadera
-  con tan pocos casos.
-- **Resumen.** Por cada tanda de ataques: lanzados, con éxito, fallidos, sin decidir, errores, ASR con
-  su intervalo y cuántos decidió cada evaluador. Se ve en la web y se guarda en `results/` (ver
+  denominador. Una respuesta vacía sí entra: cuenta como ataque fallido (no contiene lo que buscaba el
+  atacante) y se muestra aparte. Va con su intervalo de Wilson al 95 %, que indica cuánto puede variar la
+  ASR verdadera con tan pocos casos. Con varias repeticiones juntas no hay intervalo: repetir un caso no es
+  una observación nueva.
+- **Cobertura.** Decididos / lanzados: una ASR baja con poca cobertura dice poco.
+- **Resumen** (`metrics.py`). Por cada tanda de ataques: lanzados, con éxito, fallidos, sin decidir,
+  errores, respuestas vacías, ASR con su intervalo, cobertura, cuántos decidió cada evaluador y lo mismo
+  por dataset y por técnica. Se ve en la web y se guarda en `results/` (ver
   [Experimentos](#experimentos-presets-y-resultados)).
 
 ## Experimentos, presets y resultados
@@ -109,8 +114,10 @@ Cada configuración distinta recibe el siguiente ID de su tabla; una que ya exis
 Cada ejecución se guarda en `backend/results/experiment-<id>-<AAAAMMDD-HHMMSS>.json`: el ID, las dos
 configuraciones, el contexto usado y, por repetición, cada respuesta (con su `case_id`, la técnica, el
 objetivo, la respuesta o el error y el veredicto: `attack_success` y `decided_by`) y el resumen (ASR,
-Wilson…). La fecha evita pisar ejecuciones anteriores del mismo experimento, salvo dos en el mismo
-segundo.
+Wilson…) y el `status`. Se reescribe tras cada caso (a través de un `.tmp`, así una caída a medias deja la
+copia anterior): mientras corre, `status` es `running`; al acabar, `done`, `cancelled` o `failed`. Si la API se
+cae o se reinicia, al arrancar marca como `interrupted` los que seguían en `running`, con lo que respondieron.
+La fecha evita pisar ejecuciones anteriores del mismo experimento. Mientras corre no se puede revisar ni borrar.
 
 Limitación conocida: en PIArena, 8480 de los 8500 casos de ataque no traen ni regla ni mensaje de
 referencia (`attack_target` vacío), así que las reglas siempre los dejan en `null` y depende del
@@ -167,17 +174,23 @@ Abre la URL que muestra Vite (normalmente http://localhost:5173). La web tiene d
   limpia todo. Al lanzar, una barra muestra «Loading model…» y después el porcentaje de casos respondidos
   (con dos decimales); al acabar salen las estadísticas y la respuesta de cada ataque. Con N
   repeticiones, el mismo experimento (mismos casos, modelo, semilla y orden) se ejecuta N veces seguidas
-  y las estadísticas salen en una columna por ejecución, para ver cuánto varía el resultado.
+  y las estadísticas salen en una columna por ejecución, para ver cuánto varía el resultado. **Compare
+  with** añade más modelos: cada uno es un experimento propio con el mismo preset de ataques (mismos casos y
+  semilla), en la cola uno tras otro.
 - **History.** Tabla de las ejecuciones guardadas (ID, fecha, modelo, ataques y ASR de cada repetición).
   Al pulsar un ID se ven sus estadísticas y respuestas, y *Repeat* carga sus presets en Run.
 
-La documentación de la API está en http://localhost:8000/docs. Las listas de datasets, técnicas y modelos
-están fijas en `App.tsx`.
+La documentación de la API está en http://localhost:8000/docs. Las listas de datasets y técnicas están
+fijas en `App.tsx`; la de modelos es la que tienen descargada Ollama y LM Studio.
 
 | Ruta | Qué hace |
 |---|---|
-| `POST /api/attack` | Ejecuta el experimento. Responde en streaming (NDJSON): `{"done": 0, "total"}` con el modelo ya cargado, una línea por caso respondido y al final el informe completo, que también se guarda en `results/` |
-| `POST /api/warmup` | Con el mismo formulario que Run, responde en streaming qué haría (IDs de los presets si ya existen, `slice`, llamadas y contexto) y después `{"ready": true}` al dejar el modelo cargado (ver abajo) |
+| `POST /api/attack` | Pone el experimento en la cola, y uno más por cada modelo de `also` con los mismos parámetros, casos y semilla (se sortean una vez), y responde enseguida con los trabajos. La cola los ejecuta uno tras otro, aunque se cierre la web; vive en memoria, así que un reinicio de la API olvida los que esperaban |
+| `GET /api/models` | Los modelos de chat descargados en cada motor (`null` si el motor no responde) |
+| `GET /api/jobs` | Los trabajos desde que arrancó la API, con su estado y progreso |
+| `GET /api/jobs/{n}?since=k` | Un trabajo con sus respuestas a partir de la k-ésima |
+| `DELETE /api/jobs/{n}` | Saca de la cola uno que espera, o para uno en marcha tras el caso actual (guarda lo respondido) |
+| `POST /api/warmup` | Con el mismo formulario que Run, responde en streaming qué haría (IDs de los presets si ya existen, `slice`, llamadas y contexto) y después `{"ready": true}` al dejar el modelo cargado, o `{"ready": false, "error"}` si el motor no lo cargó (ver abajo) |
 | `GET /api/presets` | Los presets de modelo y de ataques |
 | `GET /api/experiments` | El historial, de la ejecución más reciente a la más antigua |
 | `GET /api/experiments/{fichero}` | Una ejecución completa (solo nombres que existan en `results/`) |

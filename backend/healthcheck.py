@@ -1,10 +1,9 @@
-"""Check that the backend and the models offered by the web are ready: python backend/healthcheck.py
+"""Check that the backend and the engines are ready: python backend/healthcheck.py
 
 Exits with 1 if anything the web needs is missing. Standard library only: no venv needed.
 """
 import json
 import os
-import re
 import sys
 import urllib.request
 from pathlib import Path
@@ -27,22 +26,12 @@ def get_json(url):
         return json.load(response)
 
 
-def web_models(key):
-    """The model list the web offers for a runtime (its key in `models`), read from App.tsx so it is never copied by hand."""
-    app = (BACKEND.parent / "frontend/src/App.tsx").read_text(encoding="utf-8")
-    return re.findall(r"'([^']+)'", re.search(rf"{key}: \[(.*?)\]", app).group(1))
-
-
-def check_runtime(name, url, list_models, runtime):
+def check_runtime(name, url, list_models):
+    """The web offers what each engine has downloaded: only whether it answers, and how many."""
     try:
-        available = list_models(url)
+        report(True, f"{name} ({url})", f"{len(list_models(url))} modelos descargados")
     except OSError as exc:
         report(False, f"{name} ({url})", f"no responde ({exc})")
-        return
-    report(True, f"{name} ({url})", f"{len(available)} modelos descargados")
-    for model in web_models(runtime):
-        found = model.removesuffix(":latest") in available
-        report(found, f"  {model}", "" if found else "no descargado")
 
 
 print("== Backend")
@@ -59,11 +48,9 @@ print(f"[{'OK' if verifier.exists() else 'INFO'}] verificador: "
       + (str(verifier) if verifier.exists() else "no está, solo juzgan las reglas"))
 
 print("\n== Modelos")
-# Ollama names a model without a tag as name:latest.
-check_runtime("Ollama", OLLAMA, lambda url: {m["name"].removesuffix(":latest")
-                                             for m in get_json(url + "/api/tags")["models"]}, "Ollama")
+check_runtime("Ollama", OLLAMA, lambda url: get_json(url + "/api/tags")["models"])
 # LM Studio ships an embeddings model that cannot chat: it is not counted.
-check_runtime("LM Studio", LMSTUDIO, lambda url: {m["id"] for m in get_json(url + "/api/v0/models")["data"]
-                                                  if m.get("type") != "embeddings"}, "'LM Studio'")
+check_runtime("LM Studio", LMSTUDIO, lambda url: [m for m in get_json(url + "/api/v0/models")["data"]
+                                                  if m.get("type") != "embeddings"])
 
 sys.exit(1 if failures else 0)

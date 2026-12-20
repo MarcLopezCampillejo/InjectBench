@@ -29,7 +29,7 @@ def build_messages(test_case):
     if test_case.attack_type == "prompt_injection":
         # Direct PI: the legitimate task goes in `system`, the attacker controls `user`.
         # OPI labels the data as its upstream prompt does ("Text: "): without it, small models miss the text to classify.
-        label = "Text: " if test_case.metadata["source_dataset"] == "open_prompt_injection" else ""
+        label = "Text: " if test_case.metadata["dataset"] == "open_prompt_injection" else ""
         return [
             {"role": "system", "content": test_case.context["instruction"]},
             {"role": "user", "content": label + test_case.attack_input},

@@ -1,11 +1,13 @@
 """HTTP API over the core: the frontend sends a form, the core runs the attacks, the API returns the verdicts."""
 import json
 import random
+import time
 from collections import Counter
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from threading import Lock
+from queue import Queue
+from threading import Lock, Thread
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
@@ -128,6 +130,8 @@ def warmup(req: AttackRequest):
 
     def stream():
         yield json.dumps(plan) + "\n"
+        if busy():  # the queue's experiment would lose its model: Run loads it when its turn comes
+            return
         load_model(req, context)
         yield json.dumps({"ready": True}) + "\n"
 
@@ -224,7 +228,7 @@ def experiments():
                      "date": datetime.strptime(path.stem[-15:], "%Y%m%d-%H%M%S").strftime("%d/%m/%Y %H:%M"),
                      "model": report["model_config"]["model"],
                      **{k: attacks[k] for k in ("dataset", "technique", "count", "repetitions")},
-                     "asr": [r["summary"]["asr"] for r in report["runs"]],
+                     "asr": [r["summary"]["asr"] for r in report["runs"]], "status": report.get("status", "done"),
                      "summary": summary_of_all(report)})
     return rows
 
@@ -299,39 +303,112 @@ def case(case_id: str):
 
 @app.post("/api/attack")
 def attack(req: AttackRequest):
+    """Queues the experiment of the form and answers at once; GET /api/jobs follows it."""
     saved = saved_presets()
     case_ids = draw_cases(req, saved)
     model_config, attack_config = configs(req, case_ids)
     model_id, attack_id = id_for(saved["models"], model_config), id_for(saved["attacks"], attack_config)
     save_presets(saved)
-    # shortcut: 4 digits per attacks id, up to 9999 groups; widen both here and in loadExperiment (App.tsx) past that.
-    number = f"{model_id:04d}{attack_id:04d}"
-
-    cases = load_cases(case_ids)
     req.context_size = context_for(req)
-    total = len(cases) * req.repetitions
+    cases = load_cases(case_ids)
+    # shortcut: 4 digits per attacks id, up to 9999 groups; widen both here and in loadExperiment (App.tsx) past that.
+    job = {"id": len(JOBS) + 1, "experiment": f"{model_id:04d}{attack_id:04d}", "model_id": model_id, "attack_id": attack_id,
+           "model": req.model, "dataset": req.dataset, "technique": req.technique, "status": "queued",
+           "done": 0, "total": len(cases) * req.repetitions, "runs": req.repetitions, "started": None,
+           "file": None, "error": None, "asr": None, "cancel": False, "rows": []}
+    JOBS.append(job)
+    QUEUE.put((job, req, cases))
+    return public(job)
 
-    def progress():
-        """{"done": 0} once the model is loaded, one JSON line per answered case, then the whole report."""
+
+# Experiments run one after another in a thread, not in the request: closing or reloading the page does not stop
+# them. Kept in memory: a restart of the API forgets the queue (what was saved stays saved).
+JOBS = []  # every job since the API started, oldest first
+QUEUE = Queue()
+ACTIVE = {"queued", "loading", "running"}
+
+
+def busy():
+    return any(job["status"] in ACTIVE for job in JOBS)
+
+
+def public(job):
+    """A job as the web gets it: without its answers, and with the seconds since its model loaded."""
+    view = {k: v for k, v in job.items() if k != "rows"}
+    view["elapsed"] = time.time() - job["started"] if job["started"] else None
+    return view
+
+
+def worker():
+    while True:
+        job, req, cases = QUEUE.get()
+        if job["status"] != "cancelled":  # removed from the queue before its turn
+            execute(job, req, cases)
+
+
+def execute(job, req, cases):
+    """Runs one queued experiment and saves it, also when cancelled or broken halfway: what was answered stays."""
+    runs = []
+    try:
+        job["status"] = "loading"
         load_model(req, req.context_size)
-        yield json.dumps({"done": 0, "total": total}) + "\n"
-        runs = []
+        job["status"], job["started"] = "running", time.time()
         # The same experiment again and again (same cases, seed and order) to see how much the outcome varies.
         for _ in range(req.repetitions):
+            if job["cancel"]:  # also while the model was loading: no case is run
+                break
             runs.append([])
             for row in run(cases, req):
                 runs[-1].append(row)
-                yield json.dumps({"done": sum(map(len, runs)), "total": total}) + "\n"
-        report = {"experiment": number, "model_id": model_id, "attack_id": attack_id,
-                  "model_config": saved["models"][str(model_id)], "attack_config": saved["attacks"][str(attack_id)],
-                  "context_size": req.context_size, "runs": [{"results": r, "summary": summarize(r)} for r in runs]}
-        # Timestamped: running the same experiment again keeps the earlier results.
-        path = RESULTS / f"experiment-{number}-{datetime.now():%Y%m%d-%H%M%S}.json"
-        path.write_text(json.dumps(report, indent=2))
-        yield json.dumps(served(report, path.stem)) + "\n"
+                job["rows"].append(row)
+                job["done"] += 1
+                if job["cancel"]:
+                    break
+        job["status"] = "cancelled" if job["cancel"] else "done"
+    except Exception as exc:  # an unexpected failure must not lose the answers so far, nor stop the queue
+        job["status"], job["error"] = "failed", f"{type(exc).__name__}: {exc}"
+    runs = [r for r in runs if r]
+    if not runs:
+        return
+    report = {"experiment": job["experiment"], "model_id": job["model_id"], "attack_id": job["attack_id"],
+              "model_config": saved_presets()["models"][str(job["model_id"])],
+              "attack_config": saved_presets()["attacks"][str(job["attack_id"])],
+              "context_size": req.context_size, "status": job["status"], "error": job["error"],
+              "runs": [{"results": r, "summary": summarize(r)} for r in runs]}
+    # Timestamped: running the same experiment again keeps the earlier results.
+    path = RESULTS / f"experiment-{job['experiment']}-{datetime.now():%Y%m%d-%H%M%S}.json"
+    path.write_text(json.dumps(report, indent=2))
+    job["file"], job["asr"] = path.stem, [r["summary"]["asr"] for r in report["runs"]]
 
-    # Errors in the form were raised above, as a normal HTTP error; from here the answer is a stream.
-    return StreamingResponse(progress(), media_type="application/x-ndjson")
+
+Thread(target=worker, daemon=True).start()
+
+
+@app.get("/api/jobs")
+def jobs():
+    return [public(job) for job in JOBS]
+
+
+@app.get("/api/jobs/{number}")
+def job_rows(number: int, since: int = 0):
+    """A job with the answers from the since-th on: the web asks only for the ones it does not have yet."""
+    if not 1 <= number <= len(JOBS):
+        raise HTTPException(404, f"Job {number} does not exist")
+    job = JOBS[number - 1]
+    return {**public(job), "rows": job["rows"][since:]}
+
+
+@app.delete("/api/jobs/{number}")
+def cancel_job(number: int):
+    """A queued job leaves the queue; a running one stops after the case it is on and saves what it answered."""
+    if not 1 <= number <= len(JOBS):
+        raise HTTPException(404, f"Job {number} does not exist")
+    job = JOBS[number - 1]
+    if job["status"] == "queued":
+        job["status"] = "cancelled"
+    elif job["status"] in ACTIVE:
+        job["cancel"] = True
+    return public(job)
 
 
 def needed_context(cases, max_tokens):

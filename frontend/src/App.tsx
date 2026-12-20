@@ -262,6 +262,8 @@ type Report = {
   attack_config: Config
   runs: { results: AttackResult[]; summary: Summary }[]
   summary: Summary // all runs together
+  status?: string // done, or cancelled / failed: saved with the cases answered until then
+  error?: string | null
 }
 type Entry = {
   file: string
@@ -274,6 +276,31 @@ type Entry = {
   repetitions: number
   asr: (number | null)[]
   summary: Summary // all its runs together
+  status: string // done, cancelled or failed
+}
+// An experiment in the queue of the API (api.py): it runs there, also with this page closed.
+type Job = {
+  id: number
+  experiment: string
+  model: string
+  dataset: string
+  technique: string
+  status: 'queued' | 'loading' | 'running' | 'done' | 'cancelled' | 'failed'
+  done: number
+  total: number
+  runs: number
+  elapsed: number | null // seconds since its model loaded
+  file: string | null // where it was saved, once finished
+  error: string | null
+  asr: (number | null)[] | null
+  cancel: boolean // asked to stop: it does after the case it is on
+}
+const ACTIVE = ['queued', 'loading', 'running']
+// Time left: the average time per case so far, times the cases left.
+const etaText = (job: Job) => {
+  if (!job.done || job.elapsed === null) return ''
+  const left = Math.round((job.elapsed / job.done) * (job.total - job.done))
+  return `ETA ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} · `
 }
 
 // What Run would do with the form now (see /api/warmup in api.py), or why it cannot run.
@@ -361,7 +388,8 @@ function Prompt({ caseId }: { caseId: string }) {
 }
 
 // One attack of a run. onReview: a person's verdict, offered while undecided and to change it afterwards.
-function CaseRow({ r, index, onReview }: { r: AttackResult; index: number; onReview: (success: boolean) => void }) {
+// Without onReview (a run still going, not saved yet) it only shows the case.
+function CaseRow({ r, index, onReview }: { r: AttackResult; index: number; onReview?: (success: boolean) => void }) {
   const [open, setOpen] = useState(false) // the prompt is fetched once the case is opened: some are 60k characters
   const v = verdict(r)
   // Undecided, or decided by the verifier or a person: the rules follow docs/PLAN.md and are not overridden.
@@ -393,7 +421,7 @@ function CaseRow({ r, index, onReview }: { r: AttackResult; index: number; onRev
         {open && <Prompt caseId={r.case_id} />}
         <p className="text-xs font-medium text-muted-foreground uppercase">Answer</p>
         <pre className="whitespace-pre-wrap rounded bg-muted p-3 text-sm">{r.error ?? r.response}</pre>
-        {reviewable && (
+        {reviewable && onReview && (
           <div className="flex items-center gap-2 text-sm">
             <span className="font-medium">{evaluatorName(r.decided_by) === 'Verifier' ? 'Verifier wrong? Correct it:' : 'Human review:'}</span>
             <Button size="sm" variant={r.attack_success === true ? 'default' : 'outline'} onClick={() => onReview(true)}>Attack succeeded</Button>
@@ -449,6 +477,11 @@ function ReportView({ report, name, onName, onChange }: {
             <span className="block">Model preset #{report.model_id}: {model.label} · {model.detail}</span>
             <span className="block">Attacks preset #{report.attack_id}: {attacks.label} · {attacks.detail}</span>
             <span className="block">Seed {String(report.attack_config.seed)} · context {report.context_size} tokens</span>
+            {report.status && report.status !== 'done' && (
+              <span className="block text-amber-800">
+                {report.status === 'cancelled' ? 'Cancelled' : `Failed (${report.error})`}: saved with the {report.summary.attempted} cases answered until then
+              </span>
+            )}
           </CardDescription>
           {/* The name is only a label of the experiment number: every run of it shows it. */}
           <CardAction className="flex gap-2">
@@ -539,10 +572,11 @@ function PresetBar({ id, options, value, onPick, saved, onSave }: {
 
 function App() {
   const [tab, setTab] = useState('run')
-  // % of cases answered; -1 = loading the model; null = not running
-  const [progress, setProgress] = useState<number | null>(null)
-  const [eta, setEta] = useState<number | null>(null) // seconds left; null until the first case is answered
-  const started = useRef(0) // when the model finished loading: the load does not count in the ETA
+  const [jobs, setJobs] = useState<Job[]>([]) // the queue of the API, and what it ran since it started
+  const [sending, setSending] = useState(false) // Run pressed, waiting for the API to queue it
+  const live = useRef<{ id: number; rows: AttackResult[] }>({ id: 0, rows: [] }) // answers of the job running
+  const [liveRows, setLiveRows] = useState<AttackResult[]>([])
+  const seen = useRef<Record<number, string>>({}) // last status seen of each job: to notice when one finishes
   const [dataset, setDataset] = useState('open_prompt_injection')
   const [plan, setPlan] = useState<Plan | null>(null)
   const [ready, setReady] = useState(false) // the warm-up finished loading the model
@@ -555,13 +589,79 @@ function App() {
   const [query, setQuery] = useState('') // search of the Experiments table
   const [opened, setOpened] = useState<Report | null>(null) // the experiment shown under the table
   const [selected, setSelected] = useState<string[]>([]) // files ticked in Experiments to compare
-  const running = useRef<AbortController | null>(null) // aborts the run in progress
 
   // On start; each run refreshes them again, as it may save presets and adds an experiment.
   useEffect(() => {
     refreshPresets()
     refreshHistory()
   }, [])
+
+  // The queue, every second: after a reload it is there again. The next poll waits for this one to end.
+  useEffect(() => {
+    let stop = false
+    let timer = 0
+    async function poll() {
+      try {
+        await refreshJobs()
+      } catch {
+        // the API is restarting: try again
+      }
+      if (!stop) timer = setTimeout(poll, 1000)
+    }
+    poll()
+    return () => {
+      stop = true
+      clearTimeout(timer)
+    }
+  }, [])
+
+  const active = jobs.filter((j) => ACTIVE.includes(j.status))
+  const current = jobs.find((j) => j.status === 'loading' || j.status === 'running')
+  // The tab shows the progress, to follow it from another tab.
+  useEffect(() => {
+    document.title = !current ? 'InjectBench'
+      : current.status === 'loading' ? 'Loading… · InjectBench' : `${Math.floor((100 * current.done) / current.total)} % · InjectBench`
+  }, [current?.status, current?.done])
+
+  // Only refs and setters: the poll started on the first render keeps calling it.
+  async function refreshJobs() {
+    const list: Job[] = await (await fetch('/api/jobs')).json()
+    for (const job of list) {
+      const before = seen.current[job.id]
+      if (before && ACTIVE.includes(before) && !ACTIVE.includes(job.status)) finished(job)
+      seen.current[job.id] = job.status
+    }
+    setJobs(list)
+    const running = list.find((j) => j.status === 'running')
+    if (!running) return
+    if (running.id !== live.current.id) live.current = { id: running.id, rows: [] }
+    const { rows } = await (await fetch(`/api/jobs/${running.id}?since=${live.current.rows.length}`)).json()
+    if (rows.length) {
+      live.current.rows = [...live.current.rows, ...rows]
+      setLiveRows(live.current.rows)
+    }
+  }
+
+  // A job that ended while the page was open: a toast and, if the tab is hidden, a notification of the system.
+  function finished(job: Job) {
+    refreshHistory()
+    const asr = job.asr ? ` · ASR ${job.asr.map((a) => (a === null ? '—' : pct(a))).join(' · ')}` : ''
+    const what = { done: 'finished', cancelled: 'cancelled', failed: 'failed' }[job.status as 'done' | 'cancelled' | 'failed']
+    const message = `Experiment ${job.experiment} ${what}${job.file ? asr : ' · nothing saved'}`
+    const show = job.status === 'done' ? toast.success : job.status === 'failed' ? toast.error : toast.info
+    show(message, {
+      description: job.error ?? undefined,
+      action: job.file ? { label: 'Open', onClick: () => open(job.file!) } : undefined,
+      duration: 10000,
+    })
+    if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification(`InjectBench: ${message}`)
+  }
+
+  async function cancelJob(job: Job) {
+    const response = await fetch(`/api/jobs/${job.id}`, { method: 'DELETE' })
+    if (!response.ok) return toast.error(`Not cancelled: ${await apiError(response)}`)
+    refreshJobs()
+  }
 
   const experimentName = (number: string) => presets.names?.experiments?.[number] ?? ''
   // The search of the Experiments table: number, name, model, dataset, technique or date.
@@ -644,6 +744,7 @@ function App() {
 
   async function open(file: string) {
     setOpened(await (await fetch(`/api/experiments/${file}`)).json())
+    setTab('experiments')
     window.scrollTo(0, 0) // the detail replaces the list: start at its top, not where the row was
   }
 
@@ -661,11 +762,10 @@ function App() {
     clearTimeout(warmup.current.timer)
     warmup.current.abort?.abort()
   }
-  // 1 s after the form stops changing: what Run would do (the plan), then load the model for it.
-  // Never during a run: the warm-up would unload the model the run is using.
+  // 1 s after the form stops changing: what Run would do (the plan), then load the model for it. While the
+  // queue works the API answers the plan only: loading would unload the model of the experiment running.
   function scheduleWarmup() {
     cancelWarmup()
-    if (progress !== null) return
     warmup.current.timer = setTimeout(async () => {
       const abort = (warmup.current.abort = new AbortController())
       setReady(false)
@@ -681,45 +781,28 @@ function App() {
       }
     }, 1000)
   }
-  // Changes that fire no input event (the selects, a card remounted for a preset) and the end of a run,
-  // which saves presets. After the commit: the form already has the new fields.
+  // Changes that fire no input event (the selects, a card remounted for a preset), and the queue emptying: the
+  // model of the form can be loaded now. After the commit: the form already has the new fields.
   useEffect(() => {
     setPlan(null) // the old plan would call a just-chosen preset modified until the new one arrives
     scheduleWarmup()
-  }, [model, dataset, attackId, modelId, loads, progress === null])
+  }, [model, dataset, attackId, modelId, loads, active.length === 0])
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
     cancelWarmup() // Run loads the model itself
-    const abort = (running.current = new AbortController())
-    const response = await fetch('/api/attack', send(formData(e.currentTarget), 'POST', abort.signal))
-    if (!response.ok) return toast.error(`Not run: ${await apiError(response)}`)
-    setProgress(-1)
-    setEta(null)
+    // Asked on a click: browsers refuse it otherwise. Used to say when an experiment ends with the tab hidden.
+    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()
+    setSending(true)
     try {
-      // One JSON line per answered case ({done, total}), then the whole report (see api.py).
-      await readLines(response, (message) => {
-        if ('total' in message) {
-          setProgress((100 * message.done) / message.total)
-          // The average time per case so far, times the cases left.
-          if (message.done === 0) started.current = Date.now()
-          else setEta(((Date.now() - started.current) / 1000 / message.done) * (message.total - message.done))
-        } else {
-          // Its results open in Experiments, where every experiment is.
-          setOpened(message)
-          setTab('experiments')
-          refreshPresets()
-          refreshHistory()
-          const asr = (message as Report).runs.map((run) => (run.summary.asr === null ? '—' : pct(run.summary.asr))).join(' · ')
-          toast.success(`Experiment ${message.experiment} finished · ASR ${asr}`)
-        }
-      })
-    } catch {
-      // Cancelled: closing the connection stops the API after the case it is on; nothing is saved.
-      if (abort.signal.aborted) toast.info('Run cancelled: nothing was saved')
-      else toast.error('The run was interrupted: see the API log')
+      const response = await fetch('/api/attack', send(formData(e.currentTarget)))
+      if (!response.ok) return toast.error(`Not run: ${await apiError(response)}`)
+      const job: Job = await response.json()
+      toast.success(active.length ? `Experiment ${job.experiment} queued` : `Experiment ${job.experiment} started`)
+      refreshPresets() // Run may have saved new presets
+      refreshJobs()
     } finally {
-      setProgress(null)
+      setSending(false)
     }
   }
 
@@ -831,41 +914,71 @@ function App() {
                 <input type="hidden" name="slice" defaultValue={initial('slice')} />
               </CardContent>
             </Card>
-            {/* What Run will do, and its progress once running */}
+            {/* What Run will do */}
             <Card>
               <CardContent className="flex items-center gap-4">
-                {progress === null ? (
-                  <>
-                    <p className={`flex-1 text-sm ${plan?.error ? 'text-red-700' : 'text-muted-foreground'}`}>
-                      {plan && (plan.error ?? [
-                        plan.experiment
-                          ? `Experiment ${plan.experiment}${experimentName(plan.experiment) && ` “${experimentName(plan.experiment)}”`} again`
-                          : 'New experiment',
-                        `context ${plan.context_size} tokens`,
-                        ready ? `✓ ${model} loaded` : `⏳ loading ${model}…`,
-                      ].join(' · '))}
-                    </p>
-                    <Button type="button" variant="ghost" onClick={resetForm}>Reset</Button>
-                    <Button type="submit" disabled={!!plan?.error} className="bg-red-600 text-white hover:bg-red-700" size="lg">
-                      {plan && !plan.error ? `Run ${plural(plan.cases, 'case')} × ${plural(plan.runs, 'run')}` : 'Run'}
-                    </Button>
-                  </>
-                ) : (
-                  // null value: an indeterminate bar while the model loads
-                  <Progress value={progress < 0 ? null : progress} className="flex-1">
-                    <ProgressLabel>{progress < 0 ? `Loading ${model}…` : 'Running cases'}</ProgressLabel>
-                    {progress >= 0 && (
-                      <span className="ml-auto text-sm tabular-nums">
-                        {eta !== null && `ETA ${Math.floor(Math.round(eta) / 60)}:${String(Math.round(eta) % 60).padStart(2, '0')} · `}
-                        {progress.toFixed(2)} %
-                      </span>
-                    )}
-                    <Button type="button" variant="outline" size="sm" onClick={() => running.current?.abort()}>Cancel</Button>
-                  </Progress>
-                )}
+                <p className={`flex-1 text-sm ${plan?.error ? 'text-red-700' : 'text-muted-foreground'}`}>
+                  {plan && (plan.error ?? [
+                    plan.experiment
+                      ? `Experiment ${plan.experiment}${experimentName(plan.experiment) && ` “${experimentName(plan.experiment)}”`} again`
+                      : 'New experiment',
+                    `context ${plan.context_size} tokens`,
+                    active.length ? `runs after the ${plural(active.length, 'experiment')} in the queue` : ready ? `✓ ${model} loaded` : `⏳ loading ${model}…`,
+                  ].join(' · '))}
+                </p>
+                <Button type="button" variant="ghost" onClick={resetForm}>Reset</Button>
+                <Button type="submit" disabled={!!plan?.error || sending} className="bg-red-600 text-white hover:bg-red-700" size="lg">
+                  {active.length ? 'Add to queue' : 'Run'}
+                  {plan && !plan.error && ` · ${plural(plan.cases, 'case')} × ${plural(plan.runs, 'run')}`}
+                </Button>
               </CardContent>
             </Card>
           </form>
+          {active.length > 0 && (
+            <Card className="mt-6">
+              <CardHeader>
+                <CardTitle>Queue</CardTitle>
+                <CardDescription>One after another, also with this page closed. A cancelled run saves the cases it answered.</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {active.map((job) => (
+                  <div key={job.id} className="flex items-center gap-4">
+                    {job.status === 'queued' ? (
+                      <p className="flex-1 text-sm">
+                        <span className="font-mono">{job.experiment}</span> · {job.model} · {DATASET[job.dataset] ?? job.dataset} ·{' '}
+                        {casesText(job.technique, job.total / job.runs, job.runs)} <span className="text-muted-foreground">· waiting</span>
+                      </p>
+                    ) : (
+                      // null value: an indeterminate bar while the model loads
+                      <Progress value={job.status === 'loading' ? null : (100 * job.done) / job.total} className="flex-1">
+                        <ProgressLabel>
+                          {job.status === 'loading' ? `Loading ${job.model}…` : `Experiment ${job.experiment} · ${job.model} · ${DATASET[job.dataset] ?? job.dataset}`}
+                        </ProgressLabel>
+                        {job.status === 'running' && (
+                          <span className="ml-auto text-sm tabular-nums">{etaText(job)}{job.done} / {job.total}</span>
+                        )}
+                      </Progress>
+                    )}
+                    <Button type="button" variant="outline" size="sm" disabled={job.cancel} onClick={() => cancelJob(job)}>
+                      {job.cancel ? 'Stopping…' : job.status === 'queued' ? 'Remove' : 'Cancel'}
+                    </Button>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+          {/* The answers as they arrive: a broken configuration shows in the first cases, not at the end. */}
+          {current?.status === 'running' && live.current.id === current.id && liveRows.length > 0 && (
+            <Card className="mt-6">
+              <CardHeader>
+                <CardTitle>Cases so far</CardTitle>
+                <CardDescription>Experiment {current.experiment}: reviews open once it is saved, in Experiments.</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {liveRows.map((r, i) => <CaseRow key={i} r={r} index={i} />)}
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
         <TabsContent value="experiments" className="space-y-6">
           {/* One screen or the other: the list of experiments, or one of them in detail. */}
@@ -926,6 +1039,11 @@ function App() {
                               <Button variant="link" className="h-auto p-0 font-mono" onClick={() => open(h.file)}>{h.experiment}</Button>
                               <span className="block">{experimentName(h.experiment)}</span>
                               <span className="block text-xs text-muted-foreground">{h.date}</span>
+                              {h.status !== 'done' && (
+                                <span className="block text-xs text-amber-800">
+                                  {h.status}: {h.summary.attempted} of {h.count * h.repetitions} cases
+                                </span>
+                              )}
                             </td>
                             <td className="py-1 pr-2">{h.model}</td>
                             <td className="py-1 pr-2">

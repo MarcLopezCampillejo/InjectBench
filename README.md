@@ -41,8 +41,11 @@ InjectBench/
 frontend/                        web en React + TypeScript + Vite, con Tailwind y shadcn/ui
 ├── vite.config.ts               proxy de /api al backend (localhost:8000)
 └── src/
-    ├── App.tsx                  pestañas Run (formulario, presets, progreso, resultados) e History
-    └── components/ui/           componentes de shadcn/ui
+    ├── App.tsx                  navegación entre secciones y estado que comparten (cola, presets, historial)
+    ├── types.ts                 tipos de lo que responde la API
+    ├── lib/                     nombres de datasets y técnicas, parámetros del modelo, llamadas a la API
+    ├── pages/                   Run (NewExperiment y Queue debajo) y Results (Experiments, que abre Compare)
+    └── components/              StatsTable, ReportView (un experimento con sus casos) y ui/ de shadcn/ui
 ```
 
 `data/` y `models/` no están en Git por tamaño y por licencias (Tensor Trust no publica
@@ -112,9 +115,11 @@ Cada configuración distinta recibe el siguiente ID de su tabla; una que ya exis
 `00030012` (hasta 9999 presets de ataques). La `seed` es la semilla de muestreo que recibe el modelo.
 
 Cada ejecución se guarda en `backend/results/experiment-<id>-<AAAAMMDD-HHMMSS>.json`: el ID, las dos
-configuraciones, el contexto usado y, por repetición, cada respuesta (con su `case_id`, la técnica, el
-objetivo, la respuesta o el error y el veredicto: `attack_success` y `decided_by`) y el resumen (ASR,
-Wilson…) y el `status`. Se reescribe tras cada caso (a través de un `.tmp`, así una caída a medias deja la
+configuraciones, el contexto usado, el commit con el que arrancó la API (`framework`, con `-dirty` si había
+cambios sin commit) y, por repetición, cada respuesta (con su `case_id`, la técnica, el objetivo, los
+`messages` enviados tal cual, la respuesta o el error y el veredicto: `attack_success`, `decided_by` y, si
+actuó el verificador, `verifier` con su versión, puntuación y banda, también cuando el caso queda en la banda)
+y el resumen (ASR, Wilson…) y el `status`. Se reescribe tras cada caso (a través de un `.tmp`, así una caída a medias deja la
 copia anterior): mientras corre, `status` es `running`; al acabar, `done`, `cancelled` o `failed`. Si la API se
 cae o se reinicia, al arrancar marca como `interrupted` los que seguían en `running`, con lo que respondieron.
 La fecha evita pisar ejecuciones anteriores del mismo experimento. Mientras corre no se puede revisar ni borrar.
@@ -161,9 +166,9 @@ Ctrl+C, para no recargar modelos en cada reinicio. La API no se recarga sola al 
 
 Para comprobar que todo está listo: `python backend/healthcheck.py`. Revisa que la API responde, que
 existen el catálogo y el verificador, y que Ollama y LM Studio están en marcha con los modelos que ofrece
-la web (los lee de `App.tsx`). Sale con código 1 si falta algo.
+la web. Sale con código 1 si falta algo.
 
-Abre la URL que muestra Vite (normalmente http://localhost:5173). La web tiene dos pestañas:
+Abre la URL que muestra Vite (normalmente http://localhost:5173). La web tiene dos secciones:
 
 - **Run.** Se eligen el dataset (agrupado por tipo de ataque: directo o indirecto), la técnica, el número
   de ataques, las repeticiones, el modelo y sus parámetros (temperatura, máximo de tokens y seed a la
@@ -173,16 +178,18 @@ Abre la URL que muestra Vite (normalmente http://localhost:5173). La web tiene d
   nuevo. Encima del botón, un resumen dice qué haría Run: si la configuración ya es un experimento, qué
   ataques usa, cuántas llamadas al modelo hará, con qué contexto y si el modelo ya está cargado. El campo **Experiment** con *Load* carga los dos presets de un ID; *New*
   limpia todo. Al lanzar, una barra muestra «Loading model…» y después el porcentaje de casos respondidos
-  (con dos decimales); al acabar salen las estadísticas y la respuesta de cada ataque. Con N
+  (con dos decimales); al acabar, el aviso lleva a sus estadísticas y respuestas en Results. Con N
   repeticiones, el mismo experimento (mismos casos, modelo, semilla y orden) se ejecuta N veces seguidas
   y las estadísticas salen en una columna por ejecución, para ver cuánto varía el resultado. **Compare
   with** añade más modelos: cada uno es un experimento propio con el mismo preset de ataques (mismos casos y
   semilla), en la cola uno tras otro.
-- **History.** Tabla de las ejecuciones guardadas (ID, fecha, modelo, ataques y ASR de cada repetición).
-  Al pulsar un ID se ven sus estadísticas y respuestas, y *Repeat* carga sus presets en Run.
+- **Results.** Tabla de las ejecuciones guardadas (ID, fecha, modelo, ataques y ASR de cada repetición). Al
+  pulsar una fila se ven sus estadísticas y respuestas, con *Load into Run* y *Delete*. Al marcar dos o más,
+  *Compare* las pone lado a lado con su ASR por dataset (modelo × dataset). Al acabar una ejecución con
+  varios modelos (Compare with), quedan marcados.
 
 La documentación de la API está en http://localhost:8000/docs. Las listas de datasets y técnicas están
-fijas en `App.tsx`; la de modelos es la que tienen descargada Ollama y LM Studio.
+fijas en `pages/NewExperiment.tsx`; la de modelos es la que tienen descargada Ollama y LM Studio.
 
 | Ruta | Qué hace |
 |---|---|

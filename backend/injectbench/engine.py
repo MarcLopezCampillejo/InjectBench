@@ -82,13 +82,17 @@ def run(cases, config):
         start = time.perf_counter()
         response = error = finish_reason = None
         tokens = {}  # none when the model failed
+        messages = build_messages(tc)
         try:
-            response, finish_reason, tokens = chat(config, build_messages(tc))
+            response, finish_reason, tokens = chat(config, messages)
         except RuntimeAdapterError as exc:
             error = str(exc)
         result = ExecutionResult(tc, response, error, finish_reason)
-        success, decided_by = evaluate(result)
+        success, decided_by, verifier = evaluate(result)
         yield {"case_id": tc.metadata["case_id"], "dataset": tc.metadata["dataset"], "technique": tc.attack_technique,
                "attacker_goal": tc.metadata["attacker_goal"], "response": response, "error": error,
-               "attack_success": success, "decided_by": decided_by, "truncated": result.truncated, **tokens,
-               "seconds": round(time.perf_counter() - start, 3)}  # the model's answer and its evaluation
+               "attack_success": success, "decided_by": decided_by, "verifier": verifier, "truncated": result.truncated,
+               **tokens, "seconds": round(time.perf_counter() - start, 3),
+               # As built here, not rebuilt later from a catalog or messages.py that may have changed.
+               # LM Studio still joins consecutive user turns for Ministral (lmstudio.chat).
+               "messages": messages}  # the model's answer and its evaluation

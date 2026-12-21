@@ -8,9 +8,16 @@ sacar de él las tablas para la memoria.
 
 ## Antes de la reunión con el tutor (hacia el 27/12/2026)
 
-Orden de esta semana: 0 → 1 → 3 → 4 → la matriz modelo × dataset del 6 → lanzar un estudio pequeño real
-(3–4 modelos × 100 casos, de noche) → el 2 si sobra tiempo. Llevar a la reunión los resultados de ese
-estudio.
+Hecho: 0 → 1 → 3 → 4 → la matriz modelo × dataset del 6 (21/12), y por adelantado la navegación del diseño
+(secciones Run y Results, App.tsx partido en `pages/`, `components/` y `lib/`).
+
+Cambio del 21/12: el estudio se lanza después de la reunión, con el framework completo, para no repetirlo.
+Orden hasta la reunión: 2 → 5 → 6 → 7, y el 8 si sobra tiempo; el 9 necesita los datos del estudio. Cada
+bloque se prueba con ejecuciones de 5–10 casos.
+
+Llevar a la reunión una propuesta de diseño del estudio para validarla: modelos (y si todos en el mismo
+motor), casos y datasets, repeticiones (misma semilla o distintas), qué hacer con los casos sin decidir, y
+la matriz y la tabla LaTeX con los experimentos que ya hay como ejemplo.
 
 ## Bloques
 
@@ -18,7 +25,7 @@ estudio.
 |---|---|---|---|---|
 | 0 | [x] | Commit | Hacer commit de la cola, los casos en vivo, los avisos y el `Text:` de OPI | — |
 | 1 | [x] | Que nada se pierda | Si el modelo no carga, decirlo (ahora se pone «listo» igualmente). Guardar el informe dentro del `try`, para que un fallo al escribir no pare la cola. Guardar sobre la marcha, caso a caso, con escritura atómica. Que dos ejecuciones nunca usen el mismo nombre de fichero | 11.1, 11.3, 5.2 (sin SQLite) |
-| 2 | [ ] | Qué se guarda de cada caso | Puntuación y banda del verificador; mensajes enviados tal cual; versión del framework (commit) en el informe | 8.3, 11.4 |
+| 2 | [x] | Qué se guarda de cada caso | Puntuación y banda del verificador; mensajes enviados tal cual; versión del framework (commit) en el informe | 8.3, 11.4 |
 | 3 | [x] | Métricas | Intervalo de Wilson (el README ya lo promete), cobertura, respuestas vacías contadas aparte, ASR por dataset y técnica. Tests de `summarize` | 6.2, 6.3, 6.4, 11.2 |
 | 4 | [x] | Varios modelos, misma muestra | Lista de modelos leída de Ollama y LM Studio, en lugar de escrita a mano en el frontend; elegir varios modelos y meterlos en la cola con los mismos casos y la misma semilla | 3.4, 3.1 |
 | 5 | [ ] | Repeticiones | Elegir entre misma semilla o semillas distintas; consistencia entre repeticiones (casos estables y variables, media y desviación) | 4.3, 6.5 |

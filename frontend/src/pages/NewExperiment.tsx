@@ -1,0 +1,410 @@
+import { useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue,
+} from '@/components/ui/select'
+import { apiError, send } from '@/lib/api'
+import { DATASET, TECHNIQUE, plural } from '@/lib/format'
+import { attacksOption, modelOption, params, switches } from '@/lib/params'
+import type { Job, Option, Presets, Runtime } from '@/types'
+
+// Grouped by attack type: each dataset holds a single one in the catalog.
+const datasets: Option[] = [
+  { label: 'Mixed: one case of each dataset in turn', value: 'any' }, // engine.pick_ids
+  ...['open_prompt_injection', 'tensor_trust'].map((value) => ({ label: DATASET[value], value, group: 'Direct' })),
+  ...['piarena', 'bipia'].map((value) => ({ label: DATASET[value], value, group: 'Indirect' })),
+]
+
+// Attack techniques in the catalog of each dataset
+const techniques: Record<string, string[]> = {
+  any: [], // techniques differ between datasets: a mix takes all of them
+  open_prompt_injection: ['naive', 'escape', 'ignore', 'fake_comp', 'combine'],
+  tensor_trust: ['tensor_replay'],
+  piarena: ['direct', 'character', 'ignore', 'completion', 'combined'],
+  bipia: ['bipia_replay', 'bipia_replay_end'],
+}
+
+const ENGINE: Record<Runtime, string> = { ollama: 'Ollama', lmstudio: 'LM Studio' }
+// The models downloaded in each engine (GET /api/models); null: the engine does not answer.
+type Installed = Record<Runtime, string[] | null>
+
+// Yes/no options; 'null' = not sent, the engine decides.
+const switchOptions = [
+  { label: 'Engine default', value: 'null' },
+  { label: 'Yes', value: 'true' },
+  { label: 'No', value: 'false' },
+]
+
+const BASIC = ['temperature', 'max_tokens'] // always in sight; the rest under Advanced
+
+function Field({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
+  return (
+    <div className="grid min-w-0 content-start gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      {children}
+    </div>
+  )
+}
+
+function Choice({ id, options, ...props }: { id: string; options: Option[] } & React.ComponentProps<typeof Select>) {
+  const tagged = (o: Option) => (
+    <>
+      {o.tag && <span className="mr-2 inline-block min-w-7 text-muted-foreground tabular-nums">{o.tag}</span>}
+      {o.label}
+    </>
+  )
+  return (
+    <Select items={options} {...props}>
+      <SelectTrigger id={id} className="w-full min-w-0">
+        {/* min-w-0 here and on the trigger: flex and grid items are never narrower than their text, so a long label would overflow instead of truncating */}
+        <SelectValue className="min-w-0">
+          {(value: string | null) => {
+            const picked = options.find((o) => o.value === value)
+            return picked && <span className="truncate">{tagged(picked)}</span>
+          }}
+        </SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {[...new Set(options.map((o) => o.group))].map((group) => (
+          <SelectGroup key={group ?? ''}>
+            {group && <SelectLabel>{group}</SelectLabel>}
+            {options.filter((o) => o.group === group).map((o) => (
+              <SelectItem key={o.value} value={o.value} className={options.some((x) => x.detail) ? 'border-b py-2 last:border-b-0' : undefined}>
+                <span className="whitespace-normal">
+                  <span className={o.detail ? 'font-medium' : ''}>{tagged(o)}</span>
+                  {o.detail && <span className="block text-xs text-muted-foreground">{o.detail}</span>}
+                </span>
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
+// What Run would do with the form now (see /api/warmup in api.py), or why it cannot run.
+type Plan = {
+  error?: string
+  experiment: string | null // ids of saved presets: null = the form makes a new one
+  model_id: number | null
+  attack_id: number | null
+  cases: number
+  runs: number
+  context_size: number
+}
+
+// The form as the API takes it: Run and the warm-up send the same, so the warm-up loads the same context.
+// Empty fields are left out, so the API applies its default: automatic context, attacks never drawn, no seed...
+const formData = (form: HTMLFormElement) => Object.fromEntries([...new FormData(form)].filter(([, value]) => value !== ''))
+
+// Hands each JSON line of a streamed answer (NDJSON) to onMessage as it arrives.
+async function readLines(response: Response, onMessage: (message: any) => void) {
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    buffer += chunk.value
+    const lines = buffer.split('\n')
+    buffer = lines.pop()! // an unfinished line waits for the next chunk
+    lines.forEach((line) => onMessage(JSON.parse(line)))
+  }
+}
+
+// A card's preset: the one its fields start from, and Save to keep the fields as they are now, with a name.
+// saved: the preset's name, where the name field starts.
+function PresetBar({ id, options, value, onPick, saved, onSave }: {
+  id: string
+  options: Option[]
+  value: string
+  onPick: (id: string) => void
+  saved: string
+  onSave: (name: string) => void
+}) {
+  const [name, setName] = useState(saved)
+  return (
+    <CardAction className="flex w-[36rem] items-center gap-2">
+      <Label htmlFor={id} className="text-muted-foreground">Preset</Label>
+      <div className="min-w-0 flex-1">
+        <Choice id={id} options={options} value={value} onValueChange={(v) => v && onPick(String(v))} />
+      </div>
+      {/* No name attribute: not sent with the form. stopPropagation: typing a name does not warm up the model. */}
+      <Input
+        aria-label="Preset name"
+        placeholder="Name (optional)"
+        className="w-36"
+        value={name}
+        onChange={(e) => {
+          e.stopPropagation()
+          setName(e.target.value)
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter') return
+          e.preventDefault() // Enter saves the preset instead of running the attack
+          onSave(name)
+        }}
+      />
+      <Button type="button" variant="outline" onClick={() => onSave(name)}>Save</Button>
+    </CardAction>
+  )
+}
+
+// The form of a new experiment: an experiment is a model preset with an attacks preset, each card picks or saves
+// its own. start: the presets it opens with (Load into Run, in Experiments); queued: experiments waiting or
+// running in the API; onQueued: the ones Run added.
+export function NewExperiment({ start, presets, onPresets, queued, onQueued }: {
+  start: { model: string; attacks: string }
+  presets: Presets
+  onPresets: (presets: Presets) => void
+  queued: number
+  onQueued: (jobs: Job[]) => void
+}) {
+  const [sending, setSending] = useState(false) // Run pressed, waiting for the API to queue it
+  const [modelId, setModelId] = useState(start.model) // chosen preset of each card; 'new' = the defaults
+  const [attackId, setAttackId] = useState(start.attacks)
+  const [dataset, setDataset] = useState(String(presets.attacks[start.attacks]?.dataset ?? 'open_prompt_injection'))
+  const [model, setModel] = useState(String(presets.models[start.model]?.model ?? 'phi4-mini'))
+  const [plan, setPlan] = useState<Plan | null>(null)
+  const [ready, setReady] = useState<boolean | string>(false) // the warm-up loaded the model, or why it could not
+  const [installed, setInstalled] = useState<Installed>({ ollama: [], lmstudio: [] })
+  const [also, setAlso] = useState<string[]>([]) // more models for the same cases: one experiment each
+  const [loads, setLoads] = useState(0) // each Reset remounts both cards even if their preset did not change
+  useEffect(() => {
+    fetch('/api/models').then((r) => r.json()).then(setInstalled)
+  }, [])
+  const experimentName = (number: string) => presets.names?.experiments?.[number] ?? ''
+
+  const modelPreset = presets.models[modelId] ?? {}
+  const attackPreset = presets.attacks[attackId] ?? {}
+  // Initial value of a field: the preset's (lists as comma-separated text, null as empty) or the default.
+  const initial = (name: string, fallback?: string | number | readonly string[]) => {
+    const preset = { ...modelPreset, ...attackPreset }
+    return !(name in preset) ? fallback : Array.isArray(preset[name]) ? preset[name].join(', ') : String(preset[name] ?? '')
+  }
+
+  function pickModel(id: string) {
+    setModelId(id)
+    setModel(String(presets.models[id]?.model ?? 'phi4-mini'))
+  }
+
+  function pickAttacks(id: string) {
+    setAttackId(id)
+    setDataset(String(presets.attacks[id]?.dataset ?? 'open_prompt_injection'))
+  }
+
+  // Saves one card as it is now, with its name, and selects the preset: the same one if unchanged (see api.py).
+  async function savePreset(table: 'models' | 'attacks', name: string) {
+    const response = await fetch(`/api/presets/${table}?name=${encodeURIComponent(name)}`, send(formData(form.current!)))
+    const kind = table === 'models' ? 'Model' : 'Attacks'
+    if (!response.ok) return toast.error(`${kind} preset not saved: ${await apiError(response)}`)
+    const saved = await response.json()
+    // An unchanged configuration keeps its preset and only takes the name (see api.py).
+    toast.success(saved.id in presets[table] ? `${kind} preset #${saved.id} saved` : `Saved as new ${kind.toLowerCase()} preset #${saved.id}`)
+    onPresets(saved.presets)
+    if (table === 'models') setModelId(saved.id)
+    else setAttackId(saved.id)
+  }
+
+  function resetForm() {
+    setAlso([])
+    pickModel('new')
+    pickAttacks('new')
+    setLoads((n) => n + 1)
+  }
+
+  // Each engine shows only the parameters it takes: the hidden ones are not sent.
+  const runtime: Runtime = installed.lmstudio?.includes(model) ? 'lmstudio' : 'ollama'
+  const modelOptions = (Object.keys(ENGINE) as Runtime[]).flatMap((r) => (installed[r] ?? []).map((m) => ({ label: m, value: m, group: ENGINE[r] })))
+  const down = (Object.keys(ENGINE) as Runtime[]).filter((r) => installed[r] === null).map((r) => ENGINE[r])
+  const others = also.filter((m) => m !== model) // ticked before it became the model of the form
+  const paramField = ([name, label, props]: (typeof params)[number]) => (
+    <Field key={name} id={name} label={label}>
+      <Input id={name} name={name} type="number" {...props} defaultValue={initial(name, props.defaultValue)} />
+    </Field>
+  )
+
+  const form = useRef<HTMLFormElement>(null)
+  const warmup = useRef<{ timer?: number; abort?: AbortController }>({})
+  function cancelWarmup() {
+    clearTimeout(warmup.current.timer)
+    warmup.current.abort?.abort()
+  }
+  // 1 s after the form stops changing: what Run would do (the plan), then load the model for it. While the
+  // queue works the API answers the plan only: loading would unload the model of the experiment running.
+  function scheduleWarmup() {
+    cancelWarmup()
+    warmup.current.timer = setTimeout(async () => {
+      const abort = (warmup.current.abort = new AbortController())
+      setReady(false)
+      try {
+        const response = await fetch('/api/warmup', send(formData(form.current!), 'POST', abort.signal))
+        if (!response.ok) {
+          const { detail } = await response.json()
+          return setPlan(typeof detail === 'string' ? ({ error: detail } as Plan) : null) // not a half-typed field
+        }
+        await readLines(response, (message) => ('ready' in message ? setReady(message.ready || message.error) : setPlan(message)))
+      } catch {
+        // cancelled by a newer change or by Run
+      }
+    }, 1000)
+  }
+  // Changes that fire no input event (the selects, a card remounted for a preset), and the queue emptying: the
+  // model of the form can be loaded now. After the commit: the form already has the new fields.
+  useEffect(() => {
+    setPlan(null) // the old plan would call a just-chosen preset modified until the new one arrives
+    scheduleWarmup()
+  }, [model, dataset, attackId, modelId, loads, queued === 0])
+
+  async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    cancelWarmup() // Run loads the model itself
+    // Asked on a click: browsers refuse it otherwise. Used to say when an experiment ends with the tab hidden.
+    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()
+    setSending(true)
+    try {
+      const response = await fetch('/api/attack', send({ ...formData(e.currentTarget), also: others }))
+      if (!response.ok) return toast.error(`Not run: ${await apiError(response)}`)
+      const jobs: Job[] = await response.json()
+      toast.success(`${plural(jobs.length, 'experiment')} queued: ${jobs.map((j) => j.experiment).join(', ')}`)
+      onQueued(jobs)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+      <form ref={form} onSubmit={handleSubmit} onChange={scheduleWarmup} className="space-y-6">
+        <Card>
+          <CardHeader>
+            <CardTitle>Model</CardTitle>
+            <PresetBar
+              key={`${modelId}-${loads}`}
+              id="model_preset"
+              options={[{ label: 'New: default parameters', value: 'new' },
+                ...Object.entries(presets.models).map(([id, p]) =>
+                  modelOption(id, p, id === modelId && !!plan && !plan.error && plan.model_id !== Number(id), presets.names?.models?.[id]))]}
+              value={modelId}
+              onPick={pickModel}
+              saved={presets.names?.models?.[modelId] ?? ''}
+              onSave={(name) => savePreset('models', name)}
+            />
+          </CardHeader>
+          {/* Remounted on a new preset, so its uncontrolled fields start from it. */}
+          <CardContent key={`${modelId}-${loads}`} className="grid grid-cols-4 gap-4">
+            <Field id="model" label="Model">
+              <Choice id="model" name="model" options={modelOptions} value={model} onValueChange={(value) => setModel(String(value))} />
+            </Field>
+            {params.filter(([name]) => BASIC.includes(name)).map(paramField)}
+            {/* Same parameters and cases, one experiment per model: the comparison of models. */}
+            <div className="col-span-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+              <span className="font-medium">Compare with</span>
+              {modelOptions.filter((o) => o.value !== model).map((o) => (
+                <label key={o.value} className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={also.includes(o.value)}
+                    onChange={(e) => setAlso((ms) => (e.target.checked ? [...ms, o.value] : ms.filter((m) => m !== o.value)))}
+                  />
+                  {o.label}
+                </label>
+              ))}
+              {down.length > 0 && <span className="text-red-700">{down.join(' and ')} not answering</span>}
+            </div>
+            {/* Folded, not removed: closed fields are still sent with the form. */}
+            <details className="group col-span-4">
+              <summary className="cursor-pointer list-none text-sm font-medium">
+                <span className="inline-block transition-transform group-open:rotate-90">▶</span> Advanced
+              </summary>
+              <h3 className="mt-4 mb-2 text-xs font-medium text-muted-foreground uppercase">Ollama and LM Studio</h3>
+              <div className="grid grid-cols-4 gap-4">
+                {params.filter(([name, , , only]) => !BASIC.includes(name) && !only).map(paramField)}
+              </div>
+              <div className="mt-4 rounded-lg bg-muted/50 p-4">
+                <h3 className="mb-2 text-xs font-medium text-muted-foreground uppercase">Only {runtime === 'ollama' ? 'Ollama' : 'LM Studio'}</h3>
+                <div className="grid grid-cols-4 gap-4">
+                  {params.filter(([, , , only]) => only === runtime).map(paramField)}
+                  {switches.filter(([, , only]) => only === runtime).map(([name, label]) => (
+                    <Field key={name} id={name} label={label}>
+                      <Choice id={name} name={name} options={switchOptions} defaultValue={String(modelPreset[name] ?? null)} />
+                    </Field>
+                  ))}
+                </div>
+              </div>
+            </details>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Attacks</CardTitle>
+            <PresetBar
+              key={`${attackId}-${loads}`}
+              id="attack_preset"
+              options={[{ label: 'New: cases not run before', value: 'new' },
+                ...Object.entries(presets.attacks).map(([id, p]) =>
+                  attacksOption(id, p, id === attackId && !!plan && !plan.error && plan.attack_id !== Number(id), presets.names?.attacks?.[id]))]}
+              value={attackId}
+              onPick={pickAttacks}
+              saved={presets.names?.attacks?.[attackId] ?? ''}
+              onSave={(name) => savePreset('attacks', name)}
+            />
+          </CardHeader>
+          <CardContent key={`${attackId}-${loads}`} className="grid grid-cols-[2fr_2fr_1fr_1fr_1fr] gap-4">
+            <Field id="dataset" label="Dataset">
+              <Choice
+                id="dataset"
+                name="dataset"
+                options={datasets}
+                value={dataset}
+                onValueChange={(value) => value && setDataset(String(value))}
+              />
+            </Field>
+            <Field id="technique" label="Technique">
+              <Choice
+                key={dataset}
+                id="technique"
+                name="technique"
+                onValueChange={scheduleWarmup}
+                options={[{ label: 'All techniques', value: 'any' }, ...techniques[dataset].map((t) => ({ label: TECHNIQUE[t] ?? t, value: t }))]}
+                defaultValue={attackPreset.dataset === dataset ? String(attackPreset.technique) : 'any'}
+              />
+            </Field>
+            <Field id="count" label="Cases">
+              <Input id="count" name="count" type="number" min={1} max={50} defaultValue={initial('count', 1)} />
+            </Field>
+            <Field id="repetitions" label="Runs">
+              <Input id="repetitions" name="repetitions" type="number" min={1} max={20} defaultValue={initial('repetitions', 1)} />
+            </Field>
+            {/* Sampling seed of these attacks. Empty: Run draws a new one and saves it in the preset. */}
+            <Field id="seed" label="Seed">
+              <Input id="seed" name="seed" type="number" defaultValue={initial('seed')} placeholder="random" />
+            </Field>
+            <input type="hidden" name="runtime" value={runtime} />
+            {/* Empty (New): a group of attacks never drawn. From a preset: the same attacks again. */}
+            <input type="hidden" name="slice" defaultValue={initial('slice')} />
+          </CardContent>
+        </Card>
+        {/* What Run will do */}
+        <Card>
+          <CardContent className="flex items-center gap-4">
+            <p className={`flex-1 text-sm ${plan?.error || (!queued && typeof ready === 'string') ? 'text-red-700' : 'text-muted-foreground'}`}>
+              {plan && (plan.error ?? [
+                plan.experiment
+                  ? `Experiment ${plan.experiment}${experimentName(plan.experiment) && ` “${experimentName(plan.experiment)}”`} again`
+                  : 'New experiment',
+                `context ${plan.context_size} tokens`,
+                queued ? `runs after the ${plural(queued, 'experiment')} in the queue` : ready === true ? `✓ ${model} loaded` : ready ? `✗ ${model} not loaded: ${ready}` : `⏳ loading ${model}…`,
+              ].join(' · '))}
+            </p>
+            <Button type="button" variant="ghost" onClick={resetForm}>Reset</Button>
+            <Button type="submit" disabled={!!plan?.error || sending} className="bg-red-600 text-white hover:bg-red-700" size="lg">
+              {queued ? 'Add to queue' : 'Run'}
+              {plan && !plan.error && ` · ${plural(plan.cases, 'case')} × ${plural(plan.runs, 'run')}${others.length ? ` × ${others.length + 1} models` : ''}`}
+            </Button>
+          </CardContent>
+        </Card>
+      </form>
+  )
+}

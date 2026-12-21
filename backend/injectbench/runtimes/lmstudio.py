@@ -90,8 +90,11 @@ def load(config, context):
     body = {"model": config.model, "context_length": context, "parallel": 1, **options}
     try:
         request("POST", BASE_URL + "/api/v1/models/load", json=body)
-    except RuntimeAdapterError:
-        if config.offload_kv_cache_to_gpu is not None:
-            raise  # chosen in the form: not overridden
+    except RuntimeAdapterError as exc:
+        if config.offload_kv_cache_to_gpu is not None:  # chosen in the form: not overridden
+            raise RuntimeAdapterError(
+                f"LM Studio could not load {config.model} with {context} tokens of context and the KV cache "
+                f"{'on the GPU' if config.offload_kv_cache_to_gpu else 'in RAM'}: likely no room in memory. "
+                f"Lower the context or set KV cache on GPU to Engine default. ({exc})") from exc
         # No room on the GPU for this context: keep its KV cache in RAM (slower, but it loads).
         request("POST", BASE_URL + "/api/v1/models/load", json={**body, "offload_kv_cache_to_gpu": False})

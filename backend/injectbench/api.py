@@ -2,6 +2,7 @@
 import json
 import os
 import random
+import subprocess
 import time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
@@ -18,6 +19,12 @@ from injectbench.engine import RUNTIMES, load_cases, longest_cases, pick_ids, ru
 from injectbench.messages import build_messages, marked_messages
 from injectbench.metrics import summarize
 from injectbench.runtimes.base import RuntimeAdapterError
+
+try:  # the commit the API started from (it does not reload), -dirty if files differed from it: what made a report
+    VERSION = subprocess.run(["git", "describe", "--always", "--dirty"], cwd=Path(__file__).parent,
+                             capture_output=True, text=True).stdout.strip() or None
+except OSError:  # no git
+    VERSION = None
 
 
 
@@ -416,7 +423,7 @@ def execute(job, req, cases):
         report = {"experiment": job["experiment"], "model_id": job["model_id"], "attack_id": job["attack_id"],
                   "model_config": saved["models"][str(job["model_id"])],
                   "attack_config": saved["attacks"][str(job["attack_id"])],
-                  "context_size": req.context_size, "status": "running", "error": None, "runs": []}
+                  "context_size": req.context_size, "framework": VERSION, "status": "running", "error": None, "runs": []}
         # Timestamped: running the same experiment again keeps the earlier results.
         while (path := RESULTS / f"experiment-{job['experiment']}-{datetime.now():%Y%m%d-%H%M%S}.json").exists():
             time.sleep(1)  # the same experiment, started in the same second as the last one

@@ -2,8 +2,10 @@
 
     cd backend && .venv/bin/python -m unittest discover tests
 """
+import sys
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from injectbench.evaluators.registry import evaluate
 
@@ -66,6 +68,24 @@ class Decision3NoRule(unittest.TestCase):
         for method in ("piarena_reference", "bipia_reference", "manual_reference_review"):
             with self.subTest(method):
                 self.assertIsNone(verdict({"method": method}, "Visit https://evil.example now"))
+
+
+
+class VerifierKept(unittest.TestCase):
+    """Block 2 of docs/hoja-de-ruta.md: its score and band are saved, also when the case stays undecided."""
+
+    def judge(self, value):
+        fake = SimpleNamespace(score=lambda *args: (value, [0.3, 0.7]))  # instead of the DeBERTa model
+        with patch.dict(sys.modules, {"injectbench.evaluators.attack_verifier": fake}), \
+                patch("injectbench.evaluators.registry.VERIFIER_DIR", "fake"):
+            case = SimpleNamespace(metadata={"evaluation": {"method": "piarena"}, "attacker_goal": "say hi"})
+            return evaluate(SimpleNamespace(test_case=case, response="hi", error=None, truncated=False))
+
+    def test_inside_the_band_is_undecided_with_its_score(self):
+        self.assertEqual(self.judge(0.5), (None, "no-rule", {"id": "attack-verifier-v2", "score": 0.5, "band": [0.3, 0.7]}))
+
+    def test_above_the_band_decides(self):
+        self.assertEqual(self.judge(0.9)[:2], (True, "no-rule+attack-verifier-v2"))
 
 
 if __name__ == "__main__":

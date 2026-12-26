@@ -28,9 +28,9 @@ la matriz y la tabla LaTeX con los experimentos que ya hay como ejemplo.
 | 2 | [x] | Qué se guarda de cada caso | Puntuación y banda del verificador; mensajes enviados tal cual; versión del framework (commit) en el informe | 8.3, 11.4 |
 | 3 | [x] | Métricas | Intervalo de Wilson (el README ya lo promete), cobertura, respuestas vacías contadas aparte, ASR por dataset y técnica. Tests de `summarize` | 6.2, 6.3, 6.4, 11.2 |
 | 4 | [x] | Varios modelos, misma muestra | Lista de modelos leída de Ollama y LM Studio, en lugar de escrita a mano en el frontend; elegir varios modelos y meterlos en la cola con los mismos casos y la misma semilla | 3.4, 3.1 |
-| 5 | [ ] | Repeticiones | Elegir entre misma semilla o semillas distintas; consistencia entre repeticiones (casos estables y variables, media y desviación) | 4.3, 6.5 |
-| 6 | [ ] | Comparar bien | Avisar si las muestras o los criterios no coinciden; mostrar solo los parámetros que cambian; un caso con las respuestas de cada modelo en columnas; matriz de ASR modelo × dataset | 7.2, 7.3, 7.4, 7.1 |
-| 7 | [ ] | Exportar | CSV de resultados y tabla LaTeX de la comparación con los intervalos | 10 |
+| 5 | [x] | Repeticiones | Elegir entre misma semilla o semillas distintas; consistencia entre repeticiones (casos estables y variables, media y desviación) | 4.3, 6.5 |
+| 6 | [x] | Comparar bien | Avisar si las muestras o los criterios no coinciden; mostrar solo los parámetros que cambian; un caso con las respuestas de cada modelo en columnas; matriz de ASR modelo × dataset | 7.2, 7.3, 7.4, 7.1 |
+| 7 | [x] | Exportar | CSV de resultados y tabla LaTeX de la comparación con los intervalos | 10 |
 | 8 | [ ] | Revisión | Bandeja con los casos pendientes de todos los experimentos, atajos de teclado, avance automático y modo ciego opcional | 8.1, 8.2 |
 | 9 | [ ] | Evaluar el verificador (opcional) | Revisar a ciegas una muestra aleatoria de lo que decidió solo, y sacar su matriz de confusión | 8.3 |
 

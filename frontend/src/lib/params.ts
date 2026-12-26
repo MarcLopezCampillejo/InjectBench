@@ -53,5 +53,5 @@ export const modelOption = (id: string, { model, ...rest }: Config, modified: bo
     .join(' · ') || 'Default parameters', modified, name)
 
 // The seed and slice that pick an attacks preset's cases are left out: they only make each preset different.
-export const attacksOption = (id: string, { dataset, technique, count, repetitions }: Config, modified: boolean, name?: string) =>
-  presetOption(id, DATASET[String(dataset)] ?? String(dataset), casesText(technique, count, repetitions), modified, name)
+export const attacksOption = (id: string, { dataset, technique, count, repetitions, vary_seed }: Config, modified: boolean, name?: string) =>
+  presetOption(id, DATASET[String(dataset)] ?? String(dataset), casesText(technique, count, repetitions) + (vary_seed ? ' · a seed per run' : ''), modified, name)

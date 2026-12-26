@@ -27,6 +27,19 @@ export type Summary = Counts & {
   tokens_per_second?: number | null
   truncated?: number | null // answers that hit max_tokens
   decided_by: Record<string, number>
+  consistency?: Consistency | null // all runs together, when there is more than one
+}
+// metrics.consistency: how each case's verdict changes between runs, over the cases decided in every run.
+export type Consistency = {
+  runs: number
+  compared: number
+  left_out: number // undecided, failed or not run in some run
+  stable: number // the same verdict in every run
+  variable: number
+  ever: number // attack succeeded in at least one run
+  always: number // ... in every run
+  asr_mean: number | null // of each run's ASR
+  asr_sd: number | null
 }
 
 export type AttackResult = {
@@ -56,7 +69,7 @@ export type Report = {
   context_size: number
   model_config: Config
   attack_config: Config
-  runs: { results: AttackResult[]; summary: Summary }[]
+  runs: { results: AttackResult[]; summary: Summary; seed?: number }[] // seed: missing in older experiments
   summary: Summary // all runs together
   status?: string // done; running; or cancelled / failed / interrupted (the API stopped): saved with the cases answered until then
   error?: string | null

@@ -2,10 +2,13 @@
 
     cd backend && .venv/bin/python -m unittest discover tests
 """
+import csv
+import io
 import json
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -54,6 +57,13 @@ class Queue(unittest.TestCase):
         self.assertEqual(sent["phi4-mini"][:2], sent["qwen3.5-4b"][:2])
         self.assertEqual(sent["qwen3.5-4b"][2], "lmstudio")
 
+    def test_vary_seed_gives_each_run_the_next_seed(self):
+        job, = self.client.post("/api/attack", json={**FORM, "model": "seeded", "repetitions": 2, "seed": 100, "vary_seed": True}).json()
+        finished()
+        report = json.loads((api.RESULTS / f"{api.JOBS[job['id'] - 1]['file']}.json").read_text())
+        self.assertEqual([run["seed"] for run in report["runs"]], [100, 101])
+        self.assertEqual(sent["seeded"][1], 101)  # what the last run was really sent with
+
     def test_unknown_model_queues_nothing(self):
         before = len(api.JOBS)
         response = self.client.post("/api/attack", json={**FORM, "also": ["nope"]})
@@ -82,6 +92,26 @@ class Queue(unittest.TestCase):
         self.assertEqual(reviewed["results"][0]["before_review"], {"attack_success": True, "decided_by": verifier["decided_by"]})
         self.assertEqual((reviewed["results"][0]["decided_by"], reviewed["summary"]["successes"]), ("human", 2))
         self.assertEqual(self.client.post(url, json={"run": 0, "case": 1, "attack_success": False}).status_code, 400)
+
+    def test_reviews_at_once_are_all_saved(self):
+        row = {"case_id": "x", "dataset": "bipia", "technique": "naive", "response": "ok" * 500, "error": None,
+               "truncated": False, "attack_success": None, "decided_by": "no-rule"}
+        file = "experiment-00090009-20000101-000003"
+        (api.RESULTS / f"{file}.json").write_text(json.dumps({"status": "done", "runs": [{"results": [row] * 2000, "summary": {}}]}))
+        with ThreadPoolExecutor(4) as pool:
+            codes = list(pool.map(lambda case: self.client.post(f"/api/experiments/{file}/review", json={
+                "run": 0, "case": case, "attack_success": True}).status_code, range(4)))
+        results = json.loads((api.RESULTS / f"{file}.json").read_text())["runs"][0]["results"]
+        self.assertEqual((codes, [r["decided_by"] for r in results[:4]]), ([200] * 4, ["human"] * 4))
+
+    def test_csv_has_a_row_per_answer(self):
+        file = "experiment-00090009-20000101-000002"
+        row = {"case_id": "a", "response": "yes, granted", "error": None, "attack_success": True, "decided_by": "rules"}
+        (api.RESULTS / f"{file}.json").write_text(json.dumps({"runs": [{"seed": 7, "results": [row], "summary": {}}] * 2}))
+        head, first, second = csv.reader(io.StringIO(self.client.get(f"/api/experiments/{file}/csv").content.decode("utf-8-sig")))
+        self.assertEqual(head[:3], ["run", "seed", "case_id"])
+        self.assertEqual(second[:3], ["2", "7", "a"])
+        self.assertIn("yes, granted", second)
 
 
 if __name__ == "__main__":

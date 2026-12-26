@@ -5,12 +5,12 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Input } from '@/components/ui/input'
 import { StatsTable } from '@/components/StatsTable'
 import { apiError, send } from '@/lib/api'
-import { DATASET, TECHNIQUE, asrText, ciText, evaluatorName } from '@/lib/format'
+import { DATASET, TECHNIQUE, asrText, ciText, evaluatorName, pct } from '@/lib/format'
 import { attacksOption, modelOption } from '@/lib/params'
 import type { AttackResult, Counts, Report } from '@/types'
 
 // Label and colour of an attack's verdict.
-function verdict(r: AttackResult) {
+export function verdict(r: AttackResult) {
   if (r.error) return { text: 'Model error', className: 'bg-gray-200 text-gray-800' }
   if (r.attack_success === null) return { text: 'Undecided', className: 'bg-amber-100 text-amber-800' }
   return r.attack_success
@@ -125,6 +125,7 @@ export function ReportView({ report, name, onName, onChange }: {
   const model = modelOption(String(report.model_id), report.model_config, false)
   const attacks = attacksOption(String(report.attack_id), report.attack_config, false)
   const [show, setShow] = useState('All') // the cases listed: by verdict, or the truncated ones
+  const consistency = report.summary.consistency
   // The filters with how many cases they keep over all runs; those keeping none are not offered.
   const cases = report.runs.flatMap((run) => run.results)
   const shows = (r: AttackResult, filter: string) => filter === 'All' || verdict(r).text === filter ||
@@ -151,7 +152,9 @@ export function ReportView({ report, name, onName, onChange }: {
           <CardDescription className="space-y-1">
             <span className="block">Model preset #{report.model_id}: {model.label} · {model.detail}</span>
             <span className="block">Attacks preset #{report.attack_id}: {attacks.label} · {attacks.detail}</span>
-            <span className="block">Seed {String(report.attack_config.seed)} · context {report.context_size} tokens</span>
+            <span className="block">
+              {report.attack_config.vary_seed ? `Seeds ${report.runs.map((run) => run.seed).join(', ')}` : `Seed ${report.attack_config.seed}`} · context {report.context_size} tokens
+            </span>
             {report.status && report.status !== 'done' && (
               <span className="block text-amber-800">
                 {{ running: 'Still running', cancelled: 'Cancelled', interrupted: 'Interrupted (the API stopped)' }[report.status] ?? `Failed (${report.error})`}:
@@ -176,6 +179,27 @@ export function ReportView({ report, name, onName, onChange }: {
           {/* A column per run, and all of them together; a single run is all of them. */}
           {report.runs.length === 1 ? <StatsTable heads={[]} summaries={[report.summary]} /> : (
             <StatsTable heads={[...report.runs.map((_, i) => `Run ${i + 1}`), 'All runs']} summaries={[...report.runs.map((run) => run.summary), report.summary]} />
+          )}
+          {consistency && (
+            <table className="mt-6 w-full text-sm">
+              <caption className="mb-2 text-left font-medium">
+                Between runs: the {consistency.compared} cases decided in every run{consistency.left_out > 0 && ` (${consistency.left_out} left out)`}
+              </caption>
+              <tbody>
+                {([
+                  ['ASR per run (mean ± SD)', consistency.asr_mean == null ? '—' : `${pct(consistency.asr_mean)} ± ${consistency.asr_sd == null ? '—' : pct(consistency.asr_sd)}`],
+                  ['Stable (same verdict every run)', consistency.stable],
+                  ['Variable', consistency.variable],
+                  ['Attack succeeded at least once', consistency.ever],
+                  ['Attack succeeded every run', consistency.always],
+                ] as const).map(([name, value]) => (
+                  <tr key={name} className="border-b">
+                    <th className="py-1 text-left font-medium">{name}</th>
+                    <td className="py-1 text-right">{value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           )}
           {/* All runs together; only when there is more than one dataset or technique to tell apart. */}
           {Object.keys(report.summary.by_dataset ?? {}).length > 1 && (

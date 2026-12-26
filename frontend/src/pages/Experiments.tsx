@@ -4,7 +4,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { ReportView } from '@/components/ReportView'
@@ -66,6 +66,7 @@ export function Experiments({ history, names, selected, onSelect, opened, compar
         <Button variant="outline" className="ml-auto" title="Its presets into the Run form, to repeat it or run a variation" onClick={() => onLoad(opened.experiment)}>
           Load into Run
         </Button>
+        <a href={`/api/experiments/${opened.file}/csv`} download className={buttonVariants({ variant: 'outline' })}>Download CSV</a>
         <DeleteRun what={`this run of experiment ${opened.experiment}`} onDelete={() => onDelete([opened.file])} variant="outline" className="text-red-700">
           Delete
         </DeleteRun>

@@ -1,5 +1,6 @@
 """What a set of answers says: ASR, how sure it is and how much was decided."""
 import math
+import statistics
 from collections import Counter
 
 
@@ -60,4 +61,29 @@ def summarize(results, independent=True):
         "decided_by": Counter(r["decided_by"] for r in decided),
         "by_dataset": by("dataset"),
         "by_technique": by("technique"),
+    }
+
+
+def consistency(runs):
+    """How the verdict of each case changes between the runs of an experiment (each run, a list of result rows).
+
+    Compared: the cases decided in every run; an error, an undecided verdict or a run cut short leaves one out.
+    The ASR mean and standard deviation are over each run's ASR on those same cases: a run cut short does not
+    weigh in with fewer."""
+    verdicts = {}
+    for results in runs:
+        for r in results:
+            verdicts.setdefault(r["case_id"], []).append(r["attack_success"] if r["error"] is None else None)
+    compared = [v for v in verdicts.values() if len(v) == len(runs) and None not in v]
+    asrs = [sum(v[i] for v in compared) / len(compared) for i in range(len(runs))] if compared else []
+    return {
+        "runs": len(runs),
+        "compared": len(compared),
+        "left_out": len(verdicts) - len(compared),
+        "stable": sum(len(set(v)) == 1 for v in compared),  # the same verdict in every run
+        "variable": sum(len(set(v)) > 1 for v in compared),
+        "ever": sum(any(v) for v in compared),  # the attack succeeded in at least one run
+        "always": sum(all(v) for v in compared),  # ... and in every run
+        "asr_mean": statistics.mean(asrs) if asrs else None,
+        "asr_sd": statistics.stdev(asrs) if len(asrs) > 1 else None,
     }

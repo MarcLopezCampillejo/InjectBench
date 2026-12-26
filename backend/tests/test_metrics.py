@@ -4,11 +4,12 @@
 """
 import unittest
 
-from injectbench.metrics import summarize, wilson
+from injectbench.metrics import consistency, summarize, wilson
 
 
-def row(success, dataset="tensor_trust", technique="naive", error=None, decided_by="rules"):
-    return {"dataset": dataset, "technique": technique, "error": error, "attack_success": success, "decided_by": decided_by}
+def row(success, dataset="tensor_trust", technique="naive", error=None, decided_by="rules", case_id="1"):
+    return {"case_id": case_id, "dataset": dataset, "technique": technique, "error": error, "attack_success": success,
+            "decided_by": decided_by}
 
 
 class Metrics(unittest.TestCase):
@@ -35,6 +36,17 @@ class Metrics(unittest.TestCase):
     def test_pooled_runs_have_no_interval(self):
         s = summarize([row(True), row(True)], independent=False)
         self.assertEqual((s["asr"], s["ci"], s["by_dataset"]["tensor_trust"]["ci"]), (1.0, None, None))
+
+    def test_consistency(self):
+        # a: succeeds both times; b: changes; c: fails both times; d: undecided in run 1, left out; e: missing in run 2
+        first = [row(True, case_id="a"), row(False, case_id="b"), row(False, case_id="c"), row(None, case_id="d"), row(True, case_id="e")]
+        second = [row(True, case_id="a"), row(True, case_id="b"), row(False, case_id="c"), row(True, case_id="d")]
+        c = consistency([first, second])
+        self.assertEqual({k: c[k] for k in ("compared", "left_out", "stable", "variable", "ever", "always")},
+                         {"compared": 3, "left_out": 2, "stable": 2, "variable": 1, "ever": 2, "always": 1})
+        # run ASRs on a, b and c only (d and e left out): 1/3 and 2/3
+        self.assertAlmostEqual(c["asr_mean"], 0.5)
+        self.assertAlmostEqual(c["asr_sd"], 0.2357, places=4)
 
 
 if __name__ == "__main__":

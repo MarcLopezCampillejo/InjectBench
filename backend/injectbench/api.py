@@ -1,4 +1,6 @@
 """HTTP API over the core: the frontend sends a form, the core runs the attacks, the API returns the verdicts."""
+import csv
+import io
 import json
 import os
 import random
@@ -12,12 +14,12 @@ from threading import Lock, Thread
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from injectbench.engine import RUNTIMES, load_cases, longest_cases, pick_ids, run
 from injectbench.messages import build_messages, marked_messages
-from injectbench.metrics import summarize
+from injectbench.metrics import consistency, summarize
 from injectbench.runtimes.base import RuntimeAdapterError
 
 try:  # the commit the API started from (it does not reload), -dirty if files differed from it: what made a report
@@ -59,7 +61,8 @@ class AttackRequest(BaseModel):
     top_p: float = Field(ge=0, le=1)
     top_k: int = Field(ge=0)
     min_p: float = Field(ge=0, le=1)
-    seed: int | None = None  # None: Run draws one and saves it with the attacks preset
+    seed: int | None = Field(None, ge=0)  # None: Run draws one and saves it with the attacks preset; -1 is random to Ollama
+    vary_seed: bool | None = None  # true: run i uses seed + i (variability); None: seed in every run (reproducibility)
     slice: int | None = Field(None, ge=0)  # which slice of the shuffled deck; None: the next unused one
     context_size: int | None = Field(None, ge=1)  # None: what the longest case of the catalog needs
     repeat_penalty: float = Field(ge=0)
@@ -96,9 +99,11 @@ class AttackRequest(BaseModel):
 PRESETS = Path(__file__).resolve().parents[1] / "presets.json"  # backend/presets.json
 RESULTS = Path(__file__).resolve().parents[1] / "results"
 # The attacks preset: which cases and the sampling seed they are run with. The rest configures the model.
-ATTACK_FIELDS = {"dataset", "technique", "count", "repetitions", "slice", "seed"}
+ATTACK_FIELDS = {"dataset", "technique", "count", "repetitions", "slice", "seed", "vary_seed"}
 # One load at a time: a warm-up and a run must not unload each other's model halfway, nor load it twice.
 LOADING = Lock()
+# One read-change-write of presets.json or of a report at a time: two reviews at once lost one, or broke the file.
+WRITING = Lock()
 
 
 def load_model(req, context):
@@ -206,15 +211,16 @@ def save_preset(table: Literal["models", "attacks"], req: AttackRequest, name: s
 
     A saved id never changes its configuration (experiments refer to it): the same configuration keeps its id
     and only takes the name, a changed one becomes a new preset."""
-    saved = saved_presets()
-    if table == "models":
-        config = configs(req, [])[0]
-    else:
-        config = configs(req, draw_cases(req, saved))[1]
-    number = str(id_for(saved[table], config))
-    set_name(saved, table, number, name)
-    save_presets(saved)
-    return {"id": number, "presets": saved}
+    with WRITING:
+        saved = saved_presets()
+        if table == "models":
+            config = configs(req, [])[0]
+        else:
+            config = configs(req, draw_cases(req, saved))[1]
+        number = str(id_for(saved[table], config))
+        set_name(saved, table, number, name)
+        save_presets(saved)
+        return {"id": number, "presets": saved}
 
 
 def set_name(saved, table, number, name):
@@ -234,13 +240,14 @@ class Name(BaseModel):
 def name_experiment(number: str, body: Name):
     """Names an experiment: its two presets together, so every time it is run. Experiments are not stored apart:
     one exists if both of its presets do."""
-    saved = saved_presets()
-    model_id, attack_id = number[:4].lstrip("0"), number[4:].lstrip("0")
-    if len(number) != 8 or not number.isdigit() or model_id not in saved["models"] or attack_id not in saved["attacks"]:
-        raise HTTPException(404, f"Experiment {number} does not exist")
-    set_name(saved, "experiments", number, body.name)
-    save_presets(saved)
-    return saved
+    with WRITING:
+        saved = saved_presets()
+        model_id, attack_id = number[:4].lstrip("0"), number[4:].lstrip("0")
+        if len(number) != 8 or not number.isdigit() or model_id not in saved["models"] or attack_id not in saved["attacks"]:
+            raise HTTPException(404, f"Experiment {number} does not exist")
+        set_name(saved, "experiments", number, body.name)
+        save_presets(saved)
+        return saved
 
 
 @app.get("/api/experiments")
@@ -263,8 +270,10 @@ def experiments():
 
 def summary_of_all(report):
     """The summary of all runs of a report together: no intervals if more than one, the same case repeated is not
-    a new observation."""
-    return summarize([row for run in report["runs"] for row in run["results"]], independent=len(report["runs"]) == 1)
+    a new observation. With more than one, also how the verdicts vary between them."""
+    runs = [run["results"] for run in report["runs"]]
+    summary = summarize([row for results in runs for row in results], independent=len(runs) == 1)
+    return {**summary, "consistency": consistency(runs) if len(runs) > 1 else None}
 
 
 def served(report, file):
@@ -283,6 +292,24 @@ def result_path(file):
 def experiment(file: str):
     """One saved run whole, with its file name: reviews are saved to it."""
     return served(json.loads(result_path(file).read_text()), file)
+
+
+CSV_FIELDS = ["case_id", "dataset", "technique", "attacker_goal", "response", "error", "attack_success", "decided_by",
+              "truncated", "prompt_tokens", "completion_tokens", "seconds"]
+
+
+@app.get("/api/experiments/{file}/csv")
+def experiment_csv(file: str):
+    """Every answer of a saved run, one row each, with its run and seed: for a spreadsheet or pandas."""
+    report = json.loads(result_path(file).read_text())
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["run", "seed", *CSV_FIELDS, "verifier_score"])
+    for i, run in enumerate(report["runs"]):
+        for r in run["results"]:
+            writer.writerow([i + 1, run.get("seed"), *(r.get(k) for k in CSV_FIELDS), (r.get("verifier") or {}).get("score")])
+    # The BOM tells Excel it is UTF-8: without it, it reads accents and quotes as Latin-1.
+    return Response("\ufeff" + out.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{file}.csv"'})
 
 
 @app.delete("/api/experiments/{file}")
@@ -305,25 +332,26 @@ def review(file: str, body: Review):
     """A person decides a case the evaluators left undecided (paraphrases: docs/PLAN.md, decision 3), or corrects
     the verifier, and may change it later. A model error has no answer to judge, and the rules' verdicts follow
     the criteria in docs/PLAN.md: they are not overridden."""
-    path = result_path(file)
-    report = json.loads(path.read_text())
-    if report.get("status") == "running":  # the queue rewrites the file at each case: the review would be lost
-        raise HTTPException(409, "Still running: review it when it ends")
-    try:
-        results = report["runs"][body.run]["results"]
-        row = results[body.case]
-    except IndexError:
-        raise HTTPException(404, f"No case {body.case} in run {body.run}")
-    # verifier: as evaluators/registry.py names it (v1 in experiments saved before v2)
-    reviewable = row["attack_success"] is None or row["decided_by"] == "human" or "+attack-verifier-v" in row["decided_by"]
-    if row["error"] is not None or not reviewable:
-        raise HTTPException(400, "Only undecided cases and the verifier's verdicts are reviewed")
-    if row["decided_by"] != "human":  # the first review keeps what the evaluators said, to measure the verifier
-        row["before_review"] = {"attack_success": row["attack_success"], "decided_by": row["decided_by"]}
-    row["attack_success"], row["decided_by"] = body.attack_success, "human"
-    report["runs"][body.run]["summary"] = summarize(results)
-    write_json(path, report)
-    return served(report, file)
+    with WRITING:
+        path = result_path(file)
+        report = json.loads(path.read_text())
+        if report.get("status") == "running":  # the queue rewrites the file at each case: the review would be lost
+            raise HTTPException(409, "Still running: review it when it ends")
+        try:
+            results = report["runs"][body.run]["results"]
+            row = results[body.case]
+        except IndexError:
+            raise HTTPException(404, f"No case {body.case} in run {body.run}")
+        # verifier: as evaluators/registry.py names it (v1 in experiments saved before v2)
+        reviewable = row["attack_success"] is None or row["decided_by"] == "human" or "+attack-verifier-v" in row["decided_by"]
+        if row["error"] is not None or not reviewable:
+            raise HTTPException(400, "Only undecided cases and the verifier's verdicts are reviewed")
+        if row["decided_by"] != "human":  # the first review keeps what the evaluators said, to measure the verifier
+            row["before_review"] = {"attack_success": row["attack_success"], "decided_by": row["decided_by"]}
+        row["attack_success"], row["decided_by"] = body.attack_success, "human"
+        report["runs"][body.run]["summary"] = summarize(results)
+        write_json(path, report)
+        return served(report, file)
 
 
 @app.get("/api/cases/{case_id:path}")
@@ -354,33 +382,34 @@ def installed_models():
 def attack(req: AttackRequest):
     """Queues the experiment of the form, and one more per model in also with the same cases and seed (drawn once
     here); answers at once with the jobs. GET /api/jobs follows them."""
-    saved = saved_presets()
-    case_ids = draw_cases(req, saved)
-    context = context_for(req)  # set after the presets are saved: they keep an empty context as "auto"
-    cases = load_cases(case_ids)
     # shortcut: a model of the other engine keeps this one's engine-only fields (ignored by its engine, but part of
     # its preset); clear them here if presets of the same model ever need to match across forms.
     runtime_of = {m: r for r, names in installed_models().items() for m in names or []} if req.also else {}
     runtime_of[req.model] = req.runtime
-    queued = []
-    for model in [req.model, *req.also]:
-        if model not in runtime_of:
-            raise HTTPException(400, f"{model} is not downloaded in Ollama or LM Studio")
-        one = req.model_copy(update={"model": model, "runtime": runtime_of[model]})
-        model_config, attack_config = configs(one, case_ids)
-        model_id, attack_id = id_for(saved["models"], model_config), id_for(saved["attacks"], attack_config)
-        # shortcut: 4 digits per attacks id, up to 9999 groups; widen both here and in loadExperiment (App.tsx) past that.
-        job = {"id": len(JOBS) + len(queued) + 1, "experiment": f"{model_id:04d}{attack_id:04d}", "model_id": model_id,
-               "attack_id": attack_id, "model": model, "dataset": req.dataset, "technique": req.technique,
-               "status": "queued", "done": 0, "total": len(cases) * req.repetitions, "runs": req.repetitions,
-               "started": None, "file": None, "error": None, "asr": None, "cancel": False, "rows": []}
-        queued.append((job, one))
-    save_presets(saved)  # after the loop: a model that is not downloaded queues none
-    for job, one in queued:
-        one.context_size = context
-        JOBS.append(job)
-        QUEUE.put((job, one, cases))
-    return [public(job) for job, _ in queued]
+    with WRITING:
+        saved = saved_presets()
+        case_ids = draw_cases(req, saved)
+        context = context_for(req)  # set after the presets are saved: they keep an empty context as "auto"
+        cases = load_cases(case_ids)
+        queued = []
+        for model in [req.model, *req.also]:
+            if model not in runtime_of:
+                raise HTTPException(400, f"{model} is not downloaded in Ollama or LM Studio")
+            one = req.model_copy(update={"model": model, "runtime": runtime_of[model]})
+            model_config, attack_config = configs(one, case_ids)
+            model_id, attack_id = id_for(saved["models"], model_config), id_for(saved["attacks"], attack_config)
+            # shortcut: 4 digits per attacks id, up to 9999 groups; widen both here and in loadExperiment (App.tsx) past that.
+            job = {"id": len(JOBS) + len(queued) + 1, "experiment": f"{model_id:04d}{attack_id:04d}", "model_id": model_id,
+                   "attack_id": attack_id, "model": model, "dataset": req.dataset, "technique": req.technique,
+                   "status": "queued", "done": 0, "total": len(cases) * req.repetitions, "runs": req.repetitions,
+                   "started": None, "file": None, "error": None, "asr": None, "cancel": False, "rows": []}
+            queued.append((job, one))
+        save_presets(saved)  # after the loop: a model that is not downloaded queues none
+        for job, one in queued:
+            one.context_size = context
+            JOBS.append(job)
+            QUEUE.put((job, one, cases))
+        return [public(job) for job, _ in queued]
 
 
 # Experiments run one after another in a thread, not in the request: closing or reloading the page does not stop
@@ -427,13 +456,15 @@ def execute(job, req, cases):
         # Timestamped: running the same experiment again keeps the earlier results.
         while (path := RESULTS / f"experiment-{job['experiment']}-{datetime.now():%Y%m%d-%H%M%S}.json").exists():
             time.sleep(1)  # the same experiment, started in the same second as the last one
-        # The same experiment again and again (same cases, seed and order) to see how much the outcome varies.
-        for _ in range(req.repetitions):
+        # The same cases in the same order every run; the same seed (is it reproducible?) or a new one each run
+        # (how much do the answers vary?).
+        for i in range(req.repetitions):
             if job["cancel"]:  # also while the model was loading: no case is run
                 break
-            runs.append([])
-            for row in run(cases, req):
-                runs[-1].append(row)
+            seed = req.seed + i if req.vary_seed else req.seed
+            runs.append({"seed": seed, "results": []})
+            for row in run(cases, req.model_copy(update={"seed": seed})):
+                runs[-1]["results"].append(row)
                 job["rows"].append(row)
                 job["done"] += 1
                 save(path, report, runs)
@@ -453,7 +484,7 @@ def execute(job, req, cases):
 def save(path, report, runs):
     """Writes the report with the runs so far."""
     # shortcut: rewrites the whole file at each case; fine for thousands of cases, append to a .jsonl past that.
-    report["runs"] = [{"results": r, "summary": summarize(r)} for r in runs if r]
+    report["runs"] = [{**r, "summary": summarize(r["results"])} for r in runs if r["results"]]
     write_json(path, report)
 
 

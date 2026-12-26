@@ -372,15 +372,20 @@ export function NewExperiment({ start, presets, onPresets, queued, onQueued }: {
               />
             </Field>
             <Field id="count" label="Cases">
-              <Input id="count" name="count" type="number" min={1} max={50} defaultValue={initial('count', 1)} />
+              <Input id="count" name="count" type="number" min={1} defaultValue={initial('count', 1)} />
             </Field>
             <Field id="repetitions" label="Runs">
               <Input id="repetitions" name="repetitions" type="number" min={1} max={20} defaultValue={initial('repetitions', 1)} />
             </Field>
             {/* Sampling seed of these attacks. Empty: Run draws a new one and saves it in the preset. */}
             <Field id="seed" label="Seed">
-              <Input id="seed" name="seed" type="number" defaultValue={initial('seed')} placeholder="random" />
+              <Input id="seed" name="seed" type="number" min={0} defaultValue={initial('seed')} placeholder="random" />
             </Field>
+            {/* Unticked: not sent, the same seed every run, as attacks presets saved before it. */}
+            <label className="col-span-5 flex items-center gap-2 text-sm">
+              <input type="checkbox" name="vary_seed" value="true" defaultChecked={attackPreset.vary_seed === true} />
+              A different seed each run (seed, seed + 1…): how much the answers vary. Unticked: the same seed every run, to check it is reproducible.
+            </label>
             <input type="hidden" name="runtime" value={runtime} />
             {/* Empty (New): a group of attacks never drawn. From a preset: the same attacks again. */}
             <input type="hidden" name="slice" defaultValue={initial('slice')} />

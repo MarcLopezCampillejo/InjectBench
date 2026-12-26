@@ -23,9 +23,9 @@ export const params: [string, string, React.ComponentProps<'input'>, Runtime?][]
   ['num_thread', 'CPU threads', { min: 1, placeholder: unset }, 'ollama'],
   ['eval_batch_size', 'Eval batch size', { min: 1, placeholder: unset }, 'lmstudio'],
 ]
-// Yes/no parameters: form name, label and the only engine that takes it.
-export const switches: [string, string, Runtime][] = [
-  ['think', 'Reasoning (think)', 'ollama'],
+// Yes/no parameters: form name, label and the only engine that takes it, if one.
+export const switches: [string, string, Runtime?][] = [
+  ['think', 'Reasoning (think)'], // LM Studio only turns it off (lmstudio.chat)
   ['use_mmap', 'Memory-map (use_mmap)', 'ollama'],
   ['flash_attention', 'Flash attention', 'lmstudio'],
   ['offload_kv_cache_to_gpu', 'KV cache on GPU', 'lmstudio'],

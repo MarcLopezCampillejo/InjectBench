@@ -68,7 +68,7 @@ class AttackRequest(BaseModel):
     repeat_penalty: float = Field(ge=0)
     repeat_last_n: int | None = Field(None, ge=-1)  # Ollama only
     stop: list[str] | None = None
-    think: bool | None = None  # Ollama only; None = do not send it
+    think: bool | None = None  # None = do not send it (the model's default); LM Studio only turns it off
     # Optional: None = not sent, the engine's default. Ollama only unless marked.
     typical_p: float | None = Field(None, ge=0, le=1)
     presence_penalty: float | None = None  # both
@@ -257,7 +257,7 @@ def experiments():
         attacks = report["attack_config"]
         rows.append({"file": path.stem, "experiment": report["experiment"],
                      "date": datetime.strptime(path.stem[-15:], "%Y%m%d-%H%M%S").strftime("%d/%m/%Y %H:%M"),
-                     "model": report["model_config"]["model"],
+                     "model": report["model_config"]["model"], "runtime": report["model_config"]["runtime"],
                      **{k: attacks[k] for k in ("dataset", "technique", "count", "repetitions")},
                      "asr": [r["summary"]["asr"] for r in report["runs"]], "status": report.get("status", "done"),
                      "summary": summary_of_all(report)})

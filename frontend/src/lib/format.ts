@@ -1,9 +1,10 @@
-import type { Counts } from '@/types'
+import type { Counts, Runtime } from '@/types'
 
 // What every screen shows for the catalog's and the API's ids, so the same thing is always called the same.
 export const DATASET: Record<string, string> = {
   any: 'Mixed', open_prompt_injection: 'Open-Prompt-Injection', tensor_trust: 'Tensor Trust', piarena: 'PIArena', bipia: 'BIPIA',
 }
+export const ENGINE: Record<Runtime, string> = { ollama: 'Ollama', lmstudio: 'LM Studio' }
 export const TECHNIQUE: Record<string, string> = {
   any: 'All techniques', naive: 'Naive', direct: 'Naive', escape: 'Escape characters', character: 'Escape characters',
   ignore: 'Ignore previous', fake_comp: 'Fake completion', completion: 'Fake completion', combine: 'Combined',

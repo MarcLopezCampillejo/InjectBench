@@ -79,6 +79,7 @@ export type Entry = {
   experiment: string
   date: string
   model: string
+  runtime: Runtime
   dataset: string
   technique: string
   count: number

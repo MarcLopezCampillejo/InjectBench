@@ -25,6 +25,10 @@ def chat(config, messages):
                "min_p": config.min_p, "seed": config.seed, "max_tokens": config.max_tokens,
                "repeat_penalty": config.repeat_penalty, "presence_penalty": config.presence_penalty,
                "frequency_penalty": config.frequency_penalty, "stop": config.stop}
+    # Reasoning off: v0 takes OpenAI's reasoning_effort ("reasoning": "off", what /api/v1/models offers, is ignored).
+    # think on is the model's default: nothing to send.
+    if config.think is False:
+        options["reasoning_effort"] = "none"
     # v0 accepts exactly this messages array; v1 /chat changes its contract.
     data = request("POST", BASE_URL + "/api/v0/chat/completions", json={
         "model": config.model, "messages": messages, "stream": False,

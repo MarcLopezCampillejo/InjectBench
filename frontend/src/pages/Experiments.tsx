@@ -7,9 +7,10 @@ import {
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { Choice } from '@/components/Choice'
 import { ReportView } from '@/components/ReportView'
 import { Compare } from '@/pages/Compare'
-import { DATASET, casesText, pct, plural } from '@/lib/format'
+import { DATASET, ENGINE, casesText, pct, plural } from '@/lib/format'
 import type { Entry, Report } from '@/types'
 
 // Asks first: a deleted run cannot be recovered. Deleting removes it, and the dialog with it. what: in the
@@ -52,11 +53,33 @@ export function Experiments({ history, names, selected, onSelect, opened, compar
   onChange: (report: Report) => void
 }) {
   const [query, setQuery] = useState('')
+  const [model, setModel] = useState('any')
+  const [runtime, setRuntime] = useState('any')
+  const [dataset, setDataset] = useState('any')
+  const [minAsr, setMinAsr] = useState('') // %, empty: no bound
+  const [maxAsr, setMaxAsr] = useState('')
+  const [order, setOrder] = useState('newest')
   const experimentName = (number: string) => names[number] ?? ''
-  // The search of the Experiments table: number, name, model, dataset, technique or date.
-  const shown = history.filter((h) =>
+  // ASR of all runs together; with a bound set, an experiment with none decided is left out.
+  const asrIn = ({ summary: { asr } }: Entry) => (minAsr === '' && maxAsr === '') ||
+    (asr !== null && (minAsr === '' || 100 * asr >= Number(minAsr)) && (maxAsr === '' || 100 * asr <= Number(maxAsr)))
+  // The search of the Experiments table (number, name, model, dataset, technique or date), then the filters.
+  const filtered = history.filter((h) =>
     [h.experiment, experimentName(h.experiment), h.model, DATASET[h.dataset], casesText(h.technique, h.count, h.repetitions), h.date]
-      .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+      .join(' ').toLowerCase().includes(query.trim().toLowerCase()) &&
+    ['any', h.model].includes(model) && ['any', h.runtime].includes(runtime) && ['any', h.dataset].includes(dataset) && asrIn(h))
+  // The API sends them newest first. By ASR, those with none decided go last either way.
+  const direction = ({ 'asr-high': -1, 'asr-low': 1 } as Record<string, number>)[order]
+  const shown = order === 'oldest' ? [...filtered].reverse() : !direction ? filtered : [...filtered].sort((a, b) =>
+    Number(a.summary.asr === null) - Number(b.summary.asr === null) || direction * ((a.summary.asr ?? 0) - (b.summary.asr ?? 0)))
+  const choices = (all: string, values: string[], names: Record<string, string> = {}) =>
+    [{ label: all, value: 'any' }, ...[...new Set(values)].sort().map((v) => ({ label: names[v] ?? v, value: v }))]
+  // A sortable header: a click sorts by it, a second click the other way round; the arrow says which.
+  const sortHeader = (label: string, first: string, second: string, title: string) => (
+    <button type="button" title={title} className="font-medium hover:underline" onClick={() => setOrder(order === first ? second : first)}>
+      {label} {order === first ? '↓' : order === second ? '↑' : <span className="text-muted-foreground">↕</span>}
+    </button>
+  )
 
   const back = <Button variant="ghost" onClick={onBack}>← Results</Button>
   if (opened) return (
@@ -111,8 +134,31 @@ export function Experiments({ history, names, selected, onSelect, opened, compar
         </CardAction>
       </CardHeader>
       <CardContent>
+        {/* Filters on what the table shows; the ASR is that of all runs together. */}
+        {history.length > 0 && (
+          <div className="mb-4 grid grid-cols-[repeat(3,minmax(0,1fr))_6rem_6rem] items-end gap-3 text-sm">
+            {([
+              ['filter-model', 'Model', model, setModel, choices('All models', history.map((h) => h.model))],
+              ['filter-engine', 'Engine', runtime, setRuntime, choices('All engines', Object.keys(ENGINE), ENGINE)],
+              ['filter-dataset', 'Dataset', dataset, setDataset, choices('All datasets', Object.keys(DATASET), DATASET)],
+            ] as const).map(([id, label, value, set, options]) => (
+              <label key={id} htmlFor={id} className="grid gap-1 font-medium">
+                {label}
+                <Choice id={id} options={[...options]} value={value} onValueChange={(v) => v && set(String(v))} />
+              </label>
+            ))}
+            <label className="grid gap-1 font-medium">
+              ASR ≥ %
+              <Input type="number" min={0} max={100} value={minAsr} onChange={(e) => setMinAsr(e.target.value)} />
+            </label>
+            <label className="grid gap-1 font-medium">
+              ASR ≤ %
+              <Input type="number" min={0} max={100} value={maxAsr} onChange={(e) => setMaxAsr(e.target.value)} />
+            </label>
+          </div>
+        )}
         {shown.length === 0 ? (
-          <p className="text-muted-foreground">{history.length ? 'No experiment matches the search.' : 'No experiments run yet.'}</p>
+          <p className="text-muted-foreground">{history.length ? 'No experiment matches the search and filters.' : 'No experiments run yet.'}</p>
         ) : (
           <table className="w-full text-sm">
             <thead>
@@ -126,9 +172,11 @@ export function Experiments({ history, names, selected, onSelect, opened, compar
                     onChange={(e) => onSelect((files) => [...files.filter((f) => !shown.some((h) => h.file === f)), ...(e.target.checked ? shown.map((h) => h.file) : [])])}
                   />
                 </th>
-                {['Experiment', 'Model', 'Attacks', 'ASR per run', ''].map((h, i) => (
-                  <th key={i} className="py-1 font-medium">{h}</th>
-                ))}
+                <th className="py-1">{sortHeader('Experiment', 'newest', 'oldest', 'Sort by date')}</th>
+                <th className="py-1 font-medium">Model</th>
+                <th className="py-1 font-medium">Attacks</th>
+                <th className="py-1">{sortHeader('ASR per run', 'asr-high', 'asr-low', 'Sort by the ASR of all runs together')}</th>
+                <th />
               </tr>
             </thead>
             <tbody>

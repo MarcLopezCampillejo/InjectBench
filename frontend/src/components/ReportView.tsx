@@ -19,7 +19,7 @@ export function verdict(r: AttackResult) {
 }
 
 // The cases of each dataset or technique: an ASR over all of them can hide where the attacks work.
-export function Breakdown({ title, groups, names }: { title: string; groups: Record<string, Counts>; names: Record<string, string> }) {
+function Breakdown({ title, groups, names }: { title: string; groups: Record<string, Counts>; names: Record<string, string> }) {
   return (
     <table className="w-full text-sm">
       <thead>

@@ -30,7 +30,7 @@ export type Summary = Counts & {
   consistency?: Consistency | null // all runs together, when there is more than one
 }
 // metrics.consistency: how each case's verdict changes between runs, over the cases decided in every run.
-export type Consistency = {
+type Consistency = {
   runs: number
   compared: number
   left_out: number // undecided, failed or not run in some run

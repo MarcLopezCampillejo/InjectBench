@@ -111,7 +111,6 @@ function App() {
     refreshJobs()
   }
 
-
   async function nameExperiment(number: string, name: string) {
     const response = await fetch(`/api/experiments/${number}/name`, send({ name }, 'PUT'))
     if (!response.ok) return toast.error(`Name not saved: ${await apiError(response)}`)

@@ -12,9 +12,13 @@ import type { Config, Counts, Entry, Report } from '@/types'
 const commonCases = (reports: Report[]) =>
   reports.map((r) => r.attack_config.case_ids as string[]).reduce((a, b) => a.filter((id) => b.includes(id)))
 
+// Whether f gives something else for some of the items.
+const differ = <T,>(items: T[], f: (item: T) => unknown) => new Set(items.map((x) => JSON.stringify(f(x)))).size > 1
+// The datasets of the experiments, a column each in the matrix and its LaTeX table.
+const datasetsOf = (entries: Entry[]) => [...new Set(entries.flatMap((h) => Object.keys(h.summary.by_dataset ?? {})))].sort()
+
 // What can make the comparison unfair: different cases, seeds or runs, or another version of the same evaluator.
 function warnings(reports: Report[]) {
-  const differ = (f: (r: Report) => unknown) => new Set(reports.map((r) => JSON.stringify(f(r)))).size > 1
   const versions: Record<string, Set<string>> = {} // evaluator: the versions that decided cases
   for (const r of reports) {
     for (const id of Object.keys(r.summary.decided_by).flatMap((id) => id.split('+'))) {
@@ -24,9 +28,9 @@ function warnings(reports: Report[]) {
   }
   const mixed = Object.keys(versions).filter((name) => versions[name].size > 1)
   return [
-    differ((r) => [...(r.attack_config.case_ids as string[])].sort()) && `Different cases: ${commonCases(reports).length} in common`,
-    differ((r) => [r.attack_config.seed, r.attack_config.vary_seed ?? null]) && 'Different seeds',
-    differ((r) => r.attack_config.repetitions) && 'Different number of runs',
+    differ(reports, (r) => [...(r.attack_config.case_ids as string[])].sort()) && `Different cases: ${commonCases(reports).length} in common`,
+    differ(reports, (r) => [r.attack_config.seed, r.attack_config.vary_seed ?? null]) && 'Different seeds',
+    differ(reports, (r) => r.attack_config.repetitions) && 'Different number of runs',
     mixed.length > 0 && `Judged by different versions of ${mixed.join(', ')}`,
   ].filter((w) => w !== false)
 }
@@ -35,7 +39,7 @@ function warnings(reports: Report[]) {
 function Differences({ reports }: { reports: Report[] }) {
   const configs = reports.map((r): Config => ({ ...r.model_config, context_size: r.context_size }))
   const keys = [...new Set(configs.flatMap(Object.keys))]
-    .filter((k) => k !== 'model' && new Set(configs.map((c) => JSON.stringify(c[k] ?? null))).size > 1)
+    .filter((k) => k !== 'model' && differ(configs, (c) => c[k] ?? null))
   if (!keys.length) return <p className="mb-4 text-sm text-muted-foreground">Same model parameters in every experiment.</p>
   return (
     <table className="mb-6 w-full text-sm">
@@ -104,7 +108,7 @@ function Cases({ reports }: { reports: Report[] }) {
 
 // The ASR matrix as a LaTeX table (booktabs) for the thesis, with all datasets together unless there is only one.
 function latex(entries: Entry[]) {
-  const datasets = [...new Set(entries.flatMap((h) => Object.keys(h.summary.by_dataset ?? {})))].sort()
+  const datasets = datasetsOf(entries)
   const all = datasets.length !== 1
   const tex = (s: string) => s.replace(/[&%$#_{}]/g, '\\$&') // shortcut: not \ ~ ^, absent from model names; add them if one has them
   const cell = (c?: Counts) => (!c || c.asr === null ? '--'
@@ -124,7 +128,7 @@ function latex(entries: Entry[]) {
 // ASR of each experiment (a row, named by its model) on each dataset (a column), with its 95 % interval.
 // One row per experiment, not per model: two of the same model cannot be merged without recomputing the interval.
 function Matrix({ entries }: { entries: Entry[] }) {
-  const datasets = [...new Set(entries.flatMap((h) => Object.keys(h.summary.by_dataset ?? {})))].sort()
+  const datasets = datasetsOf(entries)
   if (datasets.length < 2) return null // with one, the ASR row of the comparison already says it
   return (
     <table className="mt-6 w-full text-sm">

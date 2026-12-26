@@ -1,6 +1,6 @@
 # Hoja de ruta antes del diseño visual
 
-Sale de `mejoras.md` (20/12/2026). Una sesión por bloque y en este orden: cada bloque necesita los anteriores.
+Sale de `mejoras.md` (20/12/2026; ya no está en el repositorio, pero sigue en el historial de Git, p. ej. en el commit bc3e36b). Una sesión por bloque y en este orden: cada bloque necesita los anteriores.
 Cuando acabes uno, marca la casilla y haz commit.
 
 Meta: poder lanzar el estudio grande (7 modelos × 400 casos × 3 repeticiones), recuperarse si algo falla y
@@ -9,7 +9,9 @@ sacar de él las tablas para la memoria.
 ## Antes de la reunión con el tutor (hacia el 27/12/2026)
 
 Hecho: 0 → 1 → 3 → 4 → la matriz modelo × dataset del 6 (21/12), y por adelantado la navegación del diseño
-(secciones Run y Results, App.tsx partido en `pages/`, `components/` y `lib/`).
+(secciones Run y Results, App.tsx partido en `pages/`, `components/` y `lib/`). El 2 (21/12), y el 5, el 6
+y el 7 (26/12), con los arreglos de una auditoría: revisiones simultáneas con lock, hasta 400 casos en el
+formulario, semilla ≥ 0 y BOM en el CSV. Queda llevar la propuesta de diseño del estudio.
 
 Cambio del 21/12: el estudio se lanza después de la reunión, con el framework completo, para no repetirlo.
 Orden hasta la reunión: 2 → 5 → 6 → 7, y el 8 si sobra tiempo; el 9 necesita los datos del estudio. Cada

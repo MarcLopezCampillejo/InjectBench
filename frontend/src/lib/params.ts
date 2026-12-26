@@ -33,12 +33,12 @@ export const switches: [string, string, Runtime][] = [
 // Label of every model parameter, as in the form; seed: model presets saved before it moved to the attacks.
 export const PARAM: Record<string, string> = { ...Object.fromEntries([...params, ...switches].map(([name, label]) => [name, label])), seed: 'Seed' }
 // What a parameter is when the form is not touched: its default, or null (empty: the engine decides).
-export const DEFAULT: Record<string, unknown> = Object.fromEntries(params.map(([name, , props]) => [name, props.defaultValue ?? null]))
+const DEFAULT: Record<string, unknown> = Object.fromEntries(params.map(([name, , props]) => [name, props.defaultValue ?? null]))
 
 // Presets as options: the #id apart, then the name or, without one, the model or dataset; below, that model or
 // dataset if named, and only what tells presets apart. modified: the form no longer matches it, so Run would
 // save a new preset.
-export const presetOption = (id: string, what: string, details: string, modified: boolean, name?: string): Option => ({
+const presetOption = (id: string, what: string, details: string, modified: boolean, name?: string): Option => ({
   value: id,
   tag: `#${id}`,
   label: `${name || what}${modified ? ' (modified)' : ''}`,

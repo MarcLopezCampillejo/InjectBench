@@ -175,10 +175,6 @@ def saved_presets():
     return json.loads(PRESETS.read_text()) if PRESETS.exists() else {"models": {}, "attacks": {}}
 
 
-def save_presets(saved):
-    write_json(PRESETS, saved)
-
-
 def configs(req, case_ids):
     """The form split into its two presets: model and attacks."""
     return req.model_dump(exclude=ATTACK_FIELDS | {"also"}), {**req.model_dump(include=ATTACK_FIELDS), "case_ids": case_ids}
@@ -219,7 +215,7 @@ def save_preset(table: Literal["models", "attacks"], req: AttackRequest, name: s
             config = configs(req, draw_cases(req, saved))[1]
         number = str(id_for(saved[table], config))
         set_name(saved, table, number, name)
-        save_presets(saved)
+        write_json(PRESETS, saved)
         return {"id": number, "presets": saved}
 
 
@@ -246,7 +242,7 @@ def name_experiment(number: str, body: Name):
         if len(number) != 8 or not number.isdigit() or model_id not in saved["models"] or attack_id not in saved["attacks"]:
             raise HTTPException(404, f"Experiment {number} does not exist")
         set_name(saved, "experiments", number, body.name)
-        save_presets(saved)
+        write_json(PRESETS, saved)
         return saved
 
 
@@ -404,7 +400,7 @@ def attack(req: AttackRequest):
                    "status": "queued", "done": 0, "total": len(cases) * req.repetitions, "runs": req.repetitions,
                    "started": None, "file": None, "error": None, "asr": None, "cancel": False, "rows": []}
             queued.append((job, one))
-        save_presets(saved)  # after the loop: a model that is not downloaded queues none
+        write_json(PRESETS, saved)  # after the loop: a model that is not downloaded queues none
         for job, one in queued:
             one.context_size = context
             JOBS.append(job)

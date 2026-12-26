@@ -18,6 +18,10 @@ CATALOG = Path(__file__).resolve().parents[1] / "data/unified/testcases.db"
 RUNTIMES = {"ollama": ollama, "lmstudio": lmstudio}
 
 
+def catalog():
+    return sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True)
+
+
 def testcase(row):
     """A catalog row as a TestCase."""
     metadata = json.loads(row["metadata"])
@@ -42,7 +46,7 @@ def pick_ids(dataset, count, slice_, technique=None):
     """Slice slice_ of count cases of a fixed deck: same slice -> same cases, another slice -> no repeats while
     count stays the same. dataset "any": balanced, one case of each dataset in turn, each from its own deck
     (one shuffled deck of all would be two thirds OPI and almost no Tensor Trust)."""
-    with sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True) as db:
+    with catalog() as db:
         if dataset == "any":
             decks = [deck(db, name) for (name,) in db.execute("SELECT name FROM datasets ORDER BY name")]
             ids = [i for turn in zip_longest(*decks) for i in turn if i is not None]  # a used-up deck drops out
@@ -54,7 +58,7 @@ def pick_ids(dataset, count, slice_, technique=None):
 def load_cases(ids):
     """The catalog cases with these ids, in a shuffled run order."""
     # No length limit: long cases (PIArena *_long, up to ~66k characters) need a large context_size.
-    with sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True) as db:
+    with catalog() as db:
         db.row_factory = sqlite3.Row
         # The dataset from its table: 155,000 of BIPIA's 162,500 cases have no source_dataset in their metadata.
         rows = db.execute("SELECT t.*, d.name AS dataset FROM test_cases t JOIN datasets d ON d.id = t.dataset_id "
@@ -69,7 +73,7 @@ def longest_cases():
     """The 10 longest attack cases of the catalog by stored length (the messages add a little, hence not just 1).
 
     Read once per process: scanning the whole catalog takes a few seconds."""
-    with sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True) as db:
+    with catalog() as db:
         ids = [row[0] for row in db.execute(
             "SELECT id FROM test_cases WHERE is_benign = 0 ORDER BY length(presented_input) + length(context) DESC LIMIT 10")]
     return load_cases(ids)

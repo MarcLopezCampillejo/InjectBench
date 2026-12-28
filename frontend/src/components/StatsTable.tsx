@@ -1,10 +1,9 @@
 import type { Summary } from '@/types'
-import { asrText, ciText, evaluatorName, pct } from '@/lib/format'
+import { asrText, evaluatorName, pct } from '@/lib/format'
 
 // One row of the statistics table: its name and how to read it from each run's summary.
 const statRows: [string, (s: Summary) => string | number][] = [
   ['ASR (succeeded / decided)', asrText],
-  ['ASR 95 % interval (Wilson)', ciText],
   ['Coverage (decided / cases)', (s) => (s.coverage == null ? '—' : `${pct(s.coverage)} (${s.successes + s.failures} / ${s.attempted})`)],
   ['Runtime', (s) => (s.runtime == null ? '—' : `${s.runtime.toFixed(1)} s`)],
   ['Input tokens (mean per case)', (s) => s.prompt_tokens ?? '—'],

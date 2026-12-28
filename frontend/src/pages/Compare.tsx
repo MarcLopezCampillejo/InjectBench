@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Prompt, verdict } from '@/components/ReportView'
 import { StatsTable } from '@/components/StatsTable'
-import { DATASET, asrText, ciText } from '@/lib/format'
+import { DATASET, asrText } from '@/lib/format'
 import { PARAM, unset } from '@/lib/params'
 import type { Config, Counts, Entry, Report } from '@/types'
 
@@ -112,9 +112,9 @@ function latex(entries: Entry[]) {
   const all = datasets.length !== 1
   const tex = (s: string) => s.replace(/[&%$#_{}]/g, '\\$&') // shortcut: not \ ~ ^, absent from model names; add them if one has them
   const cell = (c?: Counts) => (!c || c.asr === null ? '--'
-    : `${Math.round(100 * c.asr)}\\,\\%${c.ci ? ` [${Math.round(100 * c.ci[0])}--${Math.round(100 * c.ci[1])}]` : ''}`)
+    : `${Math.round(100 * c.asr)}\\,\\%`)
   return [
-    '% ASR (successes / decided) [95 % Wilson interval]; no interval when the runs of an experiment are pooled.',
+    '% ASR (successes / decided)',
     `\\begin{tabular}{l${'r'.repeat(datasets.length + Number(all))}}`,
     '\\toprule',
     [...['Model', ...datasets.map((d) => DATASET[d] ?? d)].map(tex), ...(all ? ['All'] : [])].join(' & ') + ' \\\\',
@@ -125,8 +125,7 @@ function latex(entries: Entry[]) {
   ].join('\n')
 }
 
-// ASR of each experiment (a row, named by its model) on each dataset (a column), with its 95 % interval.
-// One row per experiment, not per model: two of the same model cannot be merged without recomputing the interval.
+// ASR of each experiment (a row, named by its model) on each dataset (a column).
 function Matrix({ entries }: { entries: Entry[] }) {
   const datasets = datasetsOf(entries)
   if (datasets.length < 2) return null // with one, the ASR row of the comparison already says it
@@ -150,7 +149,7 @@ function Matrix({ entries }: { entries: Entry[] }) {
               const c = h.summary.by_dataset?.[d]
               return (
                 <td key={d} className="py-1 text-right">
-                  {c ? <>{asrText(c)}<span className="block text-xs text-muted-foreground">{ciText(c)}</span></> : '—'}
+                  {c ? asrText(c) : '—'}
                 </td>
               )
             })}

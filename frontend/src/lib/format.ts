@@ -25,5 +25,3 @@ export const casesText = (technique: unknown, cases: unknown, runs: unknown) =>
 
 export const pct = (x: number) => `${Math.round(100 * x)} %`
 export const asrText = (s: Counts) => (s.asr === null ? '— (none decided)' : `${pct(s.asr)} (${s.successes} / ${s.successes + s.failures})`)
-// Wilson's 95 % interval: where the true ASR is likely to be. Pooled runs repeat the same cases, so they get none.
-export const ciText = (s: Counts) => (s.ci ? `${Math.round(100 * s.ci[0])}–${pct(s.ci[1])}` : s.asr === null || s.ci === undefined ? '—' : '— (runs pooled)')

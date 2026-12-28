@@ -5,7 +5,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Input } from '@/components/ui/input'
 import { StatsTable } from '@/components/StatsTable'
 import { apiError, send } from '@/lib/api'
-import { DATASET, TECHNIQUE, asrText, ciText, evaluatorName, pct } from '@/lib/format'
+import { DATASET, TECHNIQUE, asrText, evaluatorName, pct } from '@/lib/format'
 import { attacksOption, modelOption } from '@/lib/params'
 import type { AttackResult, Counts, Report } from '@/types'
 
@@ -24,7 +24,7 @@ function Breakdown({ title, groups, names }: { title: string; groups: Record<str
     <table className="w-full text-sm">
       <thead>
         <tr className="border-b">
-          {[title, 'Cases', 'Succeeded', 'Failed', 'Undecided', 'Model error', 'ASR (succeeded / decided)', '95 % interval'].map((head, i) => (
+          {[title, 'Cases', 'Succeeded', 'Failed', 'Undecided', 'Model error', 'ASR (succeeded / decided)'].map((head, i) => (
             <th key={head} className={`py-1 font-medium ${i ? 'text-right' : 'text-left'}`}>{head}</th>
           ))}
         </tr>
@@ -33,7 +33,7 @@ function Breakdown({ title, groups, names }: { title: string; groups: Record<str
         {Object.entries(groups).map(([name, c]) => (
           <tr key={name} className="border-b">
             <th className="py-1 text-left font-medium">{names[name] ?? name}</th>
-            {[c.attempted, c.successes, c.failures, c.undecided, c.errors, asrText(c), ciText(c)].map((value, i) => (
+            {[c.attempted, c.successes, c.failures, c.undecided, c.errors, asrText(c)].map((value, i) => (
               <td key={i} className="py-1 text-right">{value}</td>
             ))}
           </tr>

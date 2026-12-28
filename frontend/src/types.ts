@@ -14,7 +14,6 @@ export type Counts = {
   undecided: number
   errors: number
   asr: number | null
-  ci?: [number, number] | null // 95 % Wilson; null: none decided, or runs pooled; missing in older experiments
   coverage?: number | null // decided / attempted
 }
 export type Summary = Counts & {

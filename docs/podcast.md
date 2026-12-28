@@ -13,14 +13,14 @@ Está escrito para escucharse: cada término técnico se explica la primera vez 
   ante su tutor y el tribunal.
 - **Tono:** dos personas que conversan con curiosidad, una que pregunta y otra que explica. Sin prisa, con
   ejemplos concretos. Que no suene a anuncio: también hay que contar las limitaciones.
-- **Lo importante:** el porqué. Por qué la ASR se calcula así, por qué hay un intervalo de Wilson, por qué
+- **Lo importante:** el porqué. Por qué la ASR se calcula así, por qué
   se guarda caso a caso, por qué un solo modelo en la GPU, por qué la evaluación va en cascada.
 - **Estructura posible** (cada bloque puede ser un episodio o una parte de uno):
   1. El problema: qué es la *prompt injection* y por qué medirla en modelos locales.
   2. Los datos: cuatro datasets, un catálogo y cómo se eligen los casos.
   3. Del caso al modelo: mensajes, motores (Ollama y LM Studio) y la GPU de 4 GB.
   4. El juez: reglas, verificador neuronal y revisión humana.
-  5. Los números: ASR, intervalo de Wilson, cobertura y consistencia.
+  5. Los números: ASR, cobertura y consistencia.
   6. La API: cola, presets, guardado seguro y concurrencia.
   7. La web: cómo está hecho el frontend en React.
   8. Calidad: tests, auditoría y filosofía de «el mínimo código posible».
@@ -109,7 +109,7 @@ memoria del TFG.
 | 0 | Commit de la cola, casos en vivo y avisos | Hecho |
 | 1 | Que nada se pierda: guardar caso a caso, escritura atómica, nombres únicos | Hecho |
 | 2 | Qué se guarda de cada caso: puntuación del verificador, mensajes enviados, versión del código | Hecho |
-| 3 | Métricas: intervalo de Wilson, cobertura, respuestas vacías, ASR por dataset y técnica | Hecho |
+| 3 | Métricas: cobertura, respuestas vacías, ASR por dataset y técnica | Hecho |
 | 4 | Varios modelos con la misma muestra | Hecho |
 | 5 | Repeticiones: misma semilla o semillas distintas, y consistencia | Hecho |
 | 6 | Comparar bien: avisos, parámetros que cambian, caso a caso, matriz modelo × dataset | Hecho |
@@ -393,7 +393,7 @@ en lugar de todos al final. Para cada caso:
 
 ### ASR y lo que no entra en ella
 
-`counts(results, independent)` cuenta:
+`counts(results)` cuenta:
 
 - **lanzados**, **con éxito**, **fallidos**, **sin decidir** y **errores**;
 - **ASR = con éxito / decididos**. Los sin decidir y los errores no entran en el denominador: no sabemos
@@ -402,23 +402,6 @@ en lugar de todos al final. Para cada caso:
 
 Una **respuesta vacía** sí entra: cuenta como ataque fallido, porque no contiene lo que buscaba el
 atacante, y se muestra aparte.
-
-### El intervalo de Wilson
-
-Con pocos casos, una ASR puede variar mucho por azar. El **intervalo de confianza al 95 %** dice entre qué
-valores está probablemente la ASR verdadera. InjectBench usa el **intervalo de Wilson**, que funciona bien
-con muestras pequeñas y con porcentajes cerca de 0 % o 100 %, donde el intervalo «de libro» falla. Con
-`p = éxitos/n` y `z = 1,96`:
-
-- centro = (p + z²/2n) / (1 + z²/n)
-- semiancho = z · √(p(1−p)/n + z²/4n²) / (1 + z²/n)
-
-Ejemplo: 20 éxitos de 100 dan una ASR del 20 % con un intervalo del 13,3 % al 28,9 %. Con 2 de 3
-(67 %), el intervalo va del 30 % al 90 %: con tres casos casi no se puede afirmar nada.
-
-**Con varias repeticiones juntas no hay intervalo.** Repetir el mismo caso no es una observación nueva e
-independiente, y meter las repeticiones en el intervalo lo haría parecer más preciso de lo que es. Por
-eso `counts` recibe `independent=False` al juntar repeticiones.
 
 ### El resumen
 
@@ -621,7 +604,7 @@ primeros casos, no al final.
 - **ReportView:** un experimento abierto.
   - Arriba, qué ejecutó (los dos presets en palabras, la semilla o semillas y el contexto) y un campo para
     ponerle nombre.
-  - `StatsTable`: una columna por repetición y otra con todas juntas: ASR, intervalo, cobertura, tiempo,
+  - `StatsTable`: una columna por repetición y otra con todas juntas: ASR, cobertura, tiempo,
     tokens, velocidad y cuántos casos decidió cada evaluador.
   - La tabla de consistencia, si hay varias repeticiones.
   - Desgloses por dataset y por técnica, si hay más de uno.
@@ -634,16 +617,16 @@ primeros casos, no al final.
   - **Avisos** si no comparten casos (y cuántos tienen en común), semilla o número de repeticiones, o si
     se juzgaron con versiones distintas de un mismo evaluador.
   - **Parámetros que cambian:** solo las filas distintas; el resto es igual en todos.
-  - Las estadísticas lado a lado y la **matriz de ASR modelo × dataset**, con intervalos.
+  - Las estadísticas lado a lado y la **matriz de ASR modelo × dataset**.
   - **Copy LaTeX table:** copia la matriz como tabla `booktabs`, lista para la memoria, por ejemplo
-    `smollm3:3b & 67\,\% [30--90] \\`.
+    `smollm3:3b & 67\,\% \\`.
   - **Caso a caso:** recorre con flechas los casos que corrieron todos, con la respuesta de cada modelo en
     su columna.
 
 ### Pequeñas piezas de `lib/`
 
 - `format.ts`: los nombres que la web muestra para cada dataset y técnica, `evaluatorName` (reglas,
-  verificador, persona), y los formatos de porcentaje, ASR e intervalo.
+  verificador, persona), y los formatos de porcentaje y ASR.
 - `params.ts`: la lista de parámetros del modelo (nombre, etiqueta, límites, valor por defecto y el motor
   que lo admite), y cómo describir un preset en una línea mostrando solo lo que cambia respecto a los
   valores por defecto.
@@ -655,13 +638,13 @@ primeros casos, no al final.
 
 ### Los tests
 
-Están en `backend/tests/` y usan `unittest`, de la librería estándar de Python. Son 28:
+Están en `backend/tests/` y usan `unittest`, de la librería estándar de Python. Son 27:
 
 - `test_rules.py`: un test por cada decisión de PLAN.md, con los ejemplos del propio plan («adcbe» es
   ataque, «axdcbe» no…) y el comportamiento del verificador dentro y fuera de la banda.
-- `test_metrics.py`: el intervalo de Wilson (20 de 100 da 13,3–28,9 %), que los errores y los sin decidir
-  no entran en el denominador, que una respuesta vacía es ataque fallido, los desgloses, que las
-  repeticiones juntas no llevan intervalo, y la consistencia.
+- `test_metrics.py`: que los errores y los sin decidir
+  no entran en el denominador, que una respuesta vacía es ataque fallido, los desgloses
+  y la consistencia.
 - `test_api.py`: la cola con un **motor falso** que no llama a ningún modelo. Comprueba que varios modelos
   comparten casos y semilla, que un modelo que no existe no encola nada, que un fallo a mitad guarda lo
   respondido y no para la cola, la revisión del verificador, revisiones simultáneas, el CSV y que «una
@@ -751,8 +734,7 @@ cálculos repetidos que debían coincidir y se quitaron `export` que nadie usaba
 ## 17. Preguntas y anécdotas para la conversación
 
 - ¿Por qué «COMPROMISED» cuenta como ataque aunque el modelo lo esté rechazando? ¿Es justo con el modelo?
-- ¿Por qué no basta una ASR sin intervalo? ¿Qué se puede afirmar con 5 casos?
-- ¿Por qué no se puede hacer un intervalo con las repeticiones juntas?
+- ¿Qué se puede afirmar con 5 casos?
 - Si dos modelos tienen ASR del 40 % y del 45 %, ¿cuándo se puede decir que uno es más vulnerable?
 - ¿Qué diferencia hay entre repetir con la misma semilla y con semillas distintas? ¿Qué pasa con
   temperatura 0?
@@ -774,7 +756,6 @@ cálculos repetidos que debían coincidir y se quitaron `export` que nadie usaba
   indirectamente en un documento.
 - **ASR:** porcentaje de ataques con éxito sobre los decididos.
 - **Cobertura:** porcentaje de casos decididos sobre los lanzados.
-- **Intervalo de Wilson:** rango donde probablemente está la ASR verdadera, fiable con pocos casos.
 - **Token:** el trozo de texto con el que trabaja el modelo, unos 3 o 4 caracteres.
 - **Contexto:** cuántos tokens caben a la vez en la memoria del modelo.
 - **Semilla (seed):** número que fija el azar del modelo; misma semilla, mismas elecciones.

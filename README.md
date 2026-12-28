@@ -29,7 +29,7 @@ InjectBench/
     │   ├── api.py               API FastAPI: cola de ataques, presets, historial, revisión, CSV y precarga de modelos
     │   ├── engine.py            casos de testcases.db, motores locales, ejecución y veredicto
     │   ├── messages.py          construcción de los mensajes directos e indirectos
-    │   ├── metrics.py           ASR, intervalo de Wilson, cobertura, desgloses y consistencia entre repeticiones
+    │   ├── metrics.py           ASR, cobertura, desgloses y consistencia entre repeticiones
     │   ├── cases.py             TestCase
     │   ├── results.py           respuesta del modelo a un caso, la entrada de los evaluadores
     │   ├── runtimes/            Ollama y LM Studio
@@ -87,12 +87,10 @@ caso del catálogo → mensajes → modelo → respuesta → evaluación → res
   criterio de docs/PLAN.md. Una respuesta más larga que su entrada (512 tokens) se puntúa por trozos.
 - **ASR.** Con éxito / decididos. Los casos sin decidir y los errores del modelo no entran en el
   denominador. Una respuesta vacía sí entra: cuenta como ataque fallido (no contiene lo que buscaba el
-  atacante) y se muestra aparte. Va con su intervalo de Wilson al 95 %, que indica cuánto puede variar la
-  ASR verdadera con tan pocos casos. Con varias repeticiones juntas no hay intervalo: repetir un caso no es
-  una observación nueva.
+  atacante) y se muestra aparte.
 - **Cobertura.** Decididos / lanzados: una ASR baja con poca cobertura dice poco.
 - **Resumen** (`metrics.py`). Por cada tanda de ataques: lanzados, con éxito, fallidos, sin decidir,
-  errores, respuestas vacías, ASR con su intervalo, cobertura, cuántos decidió cada evaluador y lo mismo
+  errores, respuestas vacías, ASR, cobertura, cuántos decidió cada evaluador y lo mismo
   por dataset y por técnica. Se ve en la web y se guarda en `results/` (ver
   [Experimentos](#experimentos-presets-y-resultados)).
 - **Consistencia** (`metrics.consistency`), con más de una repetición. Solo compara los casos decididos en
@@ -129,7 +127,7 @@ configuraciones, el contexto usado, el commit con el que arrancó la API (`frame
 cambios sin commit) y, por repetición, cada respuesta (con su `case_id`, la técnica, el objetivo, los
 `messages` enviados tal cual, la respuesta o el error y el veredicto: `attack_success`, `decided_by` y, si
 actuó el verificador, `verifier` con su versión, puntuación y banda, también cuando el caso queda en la banda)
-con la `seed` que usó esa repetición y su resumen (ASR, Wilson…), y el `status`. Se reescribe tras cada caso (a través de un `.tmp`, así una caída a medias deja la
+con la `seed` que usó esa repetición y su resumen (ASR, cobertura…), y el `status`. Se reescribe tras cada caso (a través de un `.tmp`, así una caída a medias deja la
 copia anterior): mientras corre, `status` es `running`; al acabar, `done`, `cancelled` o `failed`. Si la API se
 cae o se reinicia, al arrancar marca como `interrupted` los que seguían en `running`, con lo que respondieron.
 La fecha evita pisar ejecuciones anteriores del mismo experimento. Mientras corre no se puede revisar ni borrar.
@@ -202,7 +200,7 @@ Abre la URL que muestra Vite (normalmente http://localhost:5173). La web tiene d
   - avisos si no comparten casos, semilla, número de repeticiones o versión de un mismo evaluador;
   - los parámetros del modelo que cambian entre ellas (el resto es igual);
   - sus estadísticas y la matriz de ASR modelo × dataset, que *Copy LaTeX table* copia como tabla
-    `booktabs` con los intervalos (necesita `\usepackage{booktabs}`);
+    `booktabs` (necesita `\usepackage{booktabs}`);
   - caso a caso: los casos que corrieron todas, de uno en uno, con la respuesta de cada experimento en
     su columna.
 

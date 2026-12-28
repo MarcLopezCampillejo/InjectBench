@@ -265,10 +265,9 @@ def experiments():
 
 
 def summary_of_all(report):
-    """The summary of all runs of a report together: no intervals if more than one, the same case repeated is not
-    a new observation. With more than one, also how the verdicts vary between them."""
+    """The summary of all runs of a report together. With more than one, also how the verdicts vary between them."""
     runs = [run["results"] for run in report["runs"]]
-    summary = summarize([row for results in runs for row in results], independent=len(runs) == 1)
+    summary = summarize([row for results in runs for row in results])
     return {**summary, "consistency": consistency(runs) if len(runs) > 1 else None}
 
 

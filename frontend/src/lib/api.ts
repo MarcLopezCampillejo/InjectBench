@@ -16,3 +16,15 @@ export async function apiError(response: Response) {
     return `${response.status} ${response.statusText}` // not JSON: the API crashed, see its log
   }
 }
+
+// Hands each JSON line of a streamed answer (NDJSON) to onMessage as it arrives.
+export async function readLines(response: Response, onMessage: (message: any) => void) {
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    buffer += chunk.value
+    const lines = buffer.split('\n')
+    buffer = lines.pop()! // an unfinished line waits for the next chunk
+    lines.forEach((line) => onMessage(JSON.parse(line)))
+  }
+}

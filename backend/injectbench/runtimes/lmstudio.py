@@ -1,5 +1,9 @@
-"""LM Studio: native chat endpoint (OpenAI format) and its model load/unload endpoints."""
+"""LM Studio: native chat endpoint (OpenAI format) and its model load/unload/download endpoints."""
 import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
 
 from injectbench.runtimes.base import RuntimeAdapterError, request
 
@@ -63,6 +67,42 @@ def final_answer(message):
 def models():
     """Every downloaded model, with its loaded_instances."""
     return request("GET", BASE_URL + "/api/v1/models")["models"]
+
+
+def max_context(model):
+    """The longest context model was trained for."""
+    return next((m["max_context_length"] for m in models() if m["key"] == model), None)
+
+
+def details():
+    """Each downloaded chat model with what the Models tab shows."""
+    return [{"name": m["key"], "size": m["size_bytes"], "family": m.get("architecture"), "parameters": m.get("params_string"),
+             "quantization": (m.get("quantization") or {}).get("name"), "context": m.get("max_context_length"),
+             "capabilities": [k for k, v in (m.get("capabilities") or {}).items() if v], "loaded": bool(m["loaded_instances"])}
+            for m in models() if m["type"] == "llm"]
+
+
+def pull(model):
+    """Downloads model (an id of LM Studio's catalog or a Hugging Face link), yielding (bytes done, bytes in all)
+    every second. LM Studio runs the download: closing this does not stop it."""
+    job = request("POST", BASE_URL + "/api/v1/models/download", json={"model": model})
+    while job["status"] == "downloading":
+        yield job.get("downloaded_bytes", 0), job["total_size_bytes"]
+        time.sleep(1)
+        job = request("GET", f"{BASE_URL}/api/v1/models/download/status/{job['job_id']}")
+    if job["status"] not in ("completed", "already_downloaded"):
+        raise RuntimeAdapterError(f"Download of {model} ended {job['status']}: {job}")
+
+
+def import_file(path, name):
+    """Copies a GGUF into LM Studio's models folder, as local/name, with its CLI: its API has no import."""
+    lms = shutil.which("lms") or str(Path.home() / ".lmstudio/bin/lms")
+    try:
+        result = subprocess.run([lms, "import", "-y", "--copy", "--user-repo", f"local/{name}", str(path)], capture_output=True, text=True)
+    except OSError as exc:
+        raise RuntimeAdapterError(f"lms (LM Studio's CLI) not found: {exc}") from exc
+    if result.returncode:
+        raise RuntimeAdapterError(f"lms import failed: {result.stderr or result.stdout}")
 
 
 def unload(instances):

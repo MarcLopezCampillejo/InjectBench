@@ -9,7 +9,8 @@ class RuntimeAdapterError(Exception):
 def request(method, url, **kwargs):
     try:
         with requests.request(method, url, timeout=600, **kwargs) as response:
-            response.raise_for_status()
+            if not response.ok:  # with what the engine said: "404 Not Found" alone does not say why
+                raise RuntimeAdapterError(f"{url} returned {response.status_code}: {response.text[:500]}")
             data = response.json()
     except requests.RequestException as exc:  # includes invalid JSON
         raise RuntimeAdapterError(f"Request to {url} failed: {exc}") from exc

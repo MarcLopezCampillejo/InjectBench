@@ -37,7 +37,7 @@ function DeleteRun({ what, onDelete, children, ...button }: { what: string; onDe
 
 // Every experiment run, searched and ticked to compare; one of them in detail (opened); or the ticked ones compared. names: of each
 // experiment number; onLoad: its presets into New experiment.
-export function Experiments({ history, names, selected, onSelect, opened, comparing, onOpen, onBack, onCompare, onLoad, onDelete, onName, onChange }: {
+export function Experiments({ history, names, selected, onSelect, opened, comparing, onOpen, onBack, onCompare, onLoad, onAttacks, onDelete, onName, onChange }: {
   history: Entry[]
   names: Record<string, string>
   selected: string[]
@@ -48,6 +48,7 @@ export function Experiments({ history, names, selected, onSelect, opened, compar
   onBack: () => void
   onCompare: () => void
   onLoad: (number: string) => void
+  onAttacks: (id: string) => void // its attacks preset, in the Attacks tab
   onDelete: (files: string[]) => void
   onName: (number: string, name: string) => void
   onChange: (report: Report) => void
@@ -100,6 +101,7 @@ export function Experiments({ history, names, selected, onSelect, opened, compar
         name={experimentName(opened.experiment)}
         onName={(name) => onName(opened.experiment, name)}
         onChange={onChange}
+        onAttacks={() => onAttacks(String(opened.attack_id))}
       />
     </div>
   )

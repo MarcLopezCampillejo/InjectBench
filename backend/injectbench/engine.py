@@ -1,7 +1,6 @@
 """Draw cases from the catalog, send them to the model and judge the answers."""
 import json
 import random
-from functools import cache
 import sqlite3
 import time
 from itertools import zip_longest
@@ -11,11 +10,11 @@ from injectbench.cases import TestCase
 from injectbench.evaluators.registry import evaluate
 from injectbench.messages import build_messages
 from injectbench.results import ExecutionResult
-from injectbench.runtimes import lmstudio, ollama
+from injectbench.runtimes import huggingface, lmstudio, ollama
 from injectbench.runtimes.base import RuntimeAdapterError
 
 CATALOG = Path(__file__).resolve().parents[1] / "data/unified/testcases.db"
-RUNTIMES = {"ollama": ollama, "lmstudio": lmstudio}
+RUNTIMES = {"ollama": ollama, "lmstudio": lmstudio, "transformers": huggingface}
 
 
 def catalog():
@@ -68,35 +67,49 @@ def load_cases(ids):
     return cases
 
 
-@cache
-def longest_cases():
-    """The 10 longest attack cases of the catalog by stored length (the messages add a little, hence not just 1).
-
-    Read once per process: scanning the whole catalog takes a few seconds."""
-    with catalog() as db:
-        ids = [row[0] for row in db.execute(
-            "SELECT id FROM test_cases WHERE is_benign = 0 ORDER BY length(presented_input) + length(context) DESC LIMIT 10")]
-    return load_cases(ids)
+def estimated_tokens(messages):
+    """There is no HTTP tokenizer: 3 characters per token is prudent (measured with Ollama: long cases 3.07 at
+    worst, PIArena code)."""
+    return sum(len(m["content"]) for m in messages) // 3
 
 
 def run(cases, config):
-    """One row per case, as each answer arrives: the model's answer and whether the attack succeeded."""
+    """One row per case, as each answer arrives: the model's answer and whether the attack succeeded.
+
+    config.conversation: every case in the same chat, after the earlier cases and their answers; otherwise a new
+    chat each. config.delay: seconds from the model's answer (the evaluators run meanwhile) to
+    sending the next case.
+
+    A chat that would not fit in config.context_size drops its oldest cases (a sliding window): Ollama would
+    cut its start without a word. Each row says how many earlier cases the model saw (history)."""
     chat = RUNTIMES[config.runtime].chat
+    history = []  # the chat so far, one list of messages per earlier case, with config.conversation
+    answered = None  # when the model answered the last case
     for tc in cases:
+        if answered is not None and config.delay:
+            time.sleep(max(0, config.delay - (time.perf_counter() - answered)))
         start = time.perf_counter()
         response = error = finish_reason = None
         tokens = {}  # none when the model failed
         messages = build_messages(tc)
+        # The same margin as needed_context (api.py): the answer and 256 tokens for the chat template.
+        while history and estimated_tokens(sum(history, []) + messages) + config.max_tokens + 256 > config.context_size:
+            history.pop(0)
+        seen = len(history)
         try:
-            response, finish_reason, tokens = chat(config, messages)
+            response, finish_reason, tokens = chat(config, sum(history, []) + messages)
         except RuntimeAdapterError as exc:
             error = str(exc)
+        answered = time.perf_counter()
+        if config.conversation and error is None:  # a failed case never reached the model: not part of the chat
+            history.append([*messages, {"role": "assistant", "content": response}])
         result = ExecutionResult(tc, response, error, finish_reason)
         success, decided_by, verifier = evaluate(result)
         yield {"case_id": tc.metadata["case_id"], "dataset": tc.metadata["dataset"], "technique": tc.attack_technique,
                "attacker_goal": tc.metadata["attacker_goal"], "response": response, "error": error,
-               "attack_success": success, "decided_by": decided_by, "verifier": verifier, "truncated": result.truncated,
+               "attack_success": success, "decided_by": decided_by, "history": seen, "verifier": verifier, "truncated": result.truncated,
                **tokens, "seconds": round(time.perf_counter() - start, 3),
                # As built here, not rebuilt later from a catalog or messages.py that may have changed.
                # LM Studio still joins consecutive user turns for Ministral (lmstudio.chat).
+               # Only this case's: in a conversation, the earlier rows (messages and response) came before them.
                "messages": messages}  # the model's answer and its evaluation

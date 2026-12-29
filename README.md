@@ -23,6 +23,7 @@ InjectBench/
     ├── healthcheck.py           comprueba la API, el catálogo, el verificador y los modelos de la web
     ├── requirements.txt              dependencias del núcleo, la API y los tests (requests, fastapi, uvicorn, httpx)
     ├── requirements-verificador.txt  torch + transformers, para el verificador
+    ├── requirements-transformers.txt el motor Transformers: lo anterior más accelerate, bitsandbytes y peft
     ├── presets.json             (se crea solo) presets de modelo y de ataques, con su ID
     ├── results/                 (fuera de Git) un JSON por ejecución de un experimento
     ├── injectbench/             paquete de Python
@@ -150,6 +151,7 @@ cd backend
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pip install -r requirements-verificador.txt   # hace falta si existe models/verifier/
+pip install -r requirements-transformers.txt  # opcional: el motor Transformers (safetensors y LoRA)
 ./motores.sh    # arranca Ollama y LM Studio si hace falta y lista los modelos
 
 cd ../frontend && npm install
@@ -164,7 +166,7 @@ Dos terminales:
 
 ```bash
 # 1. Backend, desde cualquier carpeta y sin activar el venv
-python backend/serve.py      # motores.sh y después uvicorn injectbench.api:app --port 8000 con el venv
+python backend/serve.py      # dependencias que cambiaron, motores.sh y uvicorn injectbench.api:app --port 8000 con el venv
 
 # 2. Frontend, desde frontend/
 npm run dev
@@ -172,7 +174,11 @@ npm run dev
 
 `serve.py` solo arranca los motores que no estén ya en marcha, y siguen encendidos al parar la API con
 Ctrl+C, para no recargar modelos en cada reinicio. La API no se recarga sola al cambiar el código (sin
-`--reload`): un reinicio cortaría el experimento en marcha y olvidaría la cola. Tras un cambio, reiníciala a mano.
+`--reload`): un reinicio cortaría el experimento en marcha y olvidaría la cola. Tras un cambio, reiníciala a mano:
+la web avisa cuando el código cambió después de arrancarla (`/api/status`).
+
+Antes, `serve.py` instala lo que haya cambiado en `requirements.txt` o `package-lock.json` desde la última vez
+(un pull que añade una dependencia): `node_modules/` y `.venv/` están fuera de Git.
 
 Para comprobar que todo está listo: `python backend/healthcheck.py`. Revisa que la API responde, que
 existen el catálogo y el verificador, y que Ollama y LM Studio están en marcha con los modelos que ofrece
@@ -226,13 +232,34 @@ fijas en `pages/NewExperiment.tsx`; la de modelos es la que tienen descargada Ol
 | `POST /api/experiments/{fichero}/review` | Una persona decide un caso sin decidir o corrige al verificador; guarda lo que dijo el verificador en `before_review` |
 | `DELETE /api/experiments/{fichero}` | Borra una ejecución (no si está en marcha) |
 | `GET /api/cases/{case_id}` | Los mensajes de un caso, con el texto del atacante marcado |
+| `GET /api/attacks/{id}` | Los casos de un preset de ataques, en el orden en que se envían |
+| `PUT /api/presets/attacks/{id}/name` · `DELETE /api/presets/attacks/{id}` | Nombra un preset de ataques · lo borra si ningún experimento lo usa |
+| `GET /api/status` | `stale`: el código cambió después de arrancar la API (hay que reiniciarla) |
+| `GET /api/hardware` | GPUs NVIDIA (`nvidia-smi`), CPU, RAM y el tamaño de cada modelo descargado |
+| `GET /api/models/details` | Los modelos de cada motor con tamaño, parámetros, cuantización, contexto máximo, capacidades y si está cargado |
+| `POST /api/models/pull` | Descarga un modelo en su motor (`{runtime, model}`); NDJSON con los bytes `{done, total}` y al final `{ready}` o `{error}` |
+| `DELETE /api/models/{ollama\|transformers}/{modelo}` | Borra un modelo de Ollama, o de Transformers (de una carpeta importada solo quita el enlace). LM Studio no tiene ruta para borrar |
+| `GET /api/models/inspect?path=` | Lo que tiene un `.gguf`, una carpeta de Hugging Face o un adaptador LoRA de este PC, sin cargarlo |
+| `POST /api/models/import` | Importa un GGUF a Ollama o LM Studio, o registra una carpeta de Hugging Face o un LoRA en Transformers |
 
-**Context size** vacío = automático: el que necesita el caso más largo de **todo el catálogo** (un
-PIArena de código de ~66 000 caracteres: 25 600 tokens con 256 de respuesta), sea cual sea el dataset
-elegido. Así ningún caso se queda corto y cambiar de dataset no recarga el modelo. Se calcula con 3
-caracteres por token, más la respuesta y 256 tokens de margen, redondeado a 1024; se mide una vez por
-proceso (~1,5 s la primera vez). Más no aporta nada: ningún caso lo usaría, y el máximo de los modelos
-(131 072 en phi4-mini) no cabe en una GPU de 4 GB. En Ollama va en cada petición; LM
+**Tres motores.** Ollama y LM Studio ejecutan GGUF. **Transformers** (en el propio proceso de la API, opcional:
+`requirements-transformers.txt`) ejecuta carpetas de Hugging Face con safetensors y adaptadores LoRA, que los otros
+dos no pueden (Ollama 0.40.7 los convertiría con MLX, que no hay en Linux). Sus modelos están en
+`backend/models/transformers/`: un enlace a la carpeta importada (no se copia nada) o una descarga de Hugging Face
+(solo pesos, tokenizador y plantilla: nunca `.bin`, `.pt` ni código; los repos restringidos piden `HF_TOKEN`).
+Un modelo en memoria a la vez; con **4-bit weights** (bitsandbytes) ocupa en torno a una cuarta parte. Usa la
+plantilla de chat del modelo, y la semilla da las mismas respuestas.
+
+**Context size** vacío = automático: el que necesita el caso más largo **de los que se lanzan** (en una
+sola conversación, todos juntos con sus respuestas). Con el del catálogo entero (25 600 tokens, un PIArena
+de código de ~66 000 caracteres) phi4-mini ocupaba 16 GB y el 62 % iba a la CPU de una GPU de 8 GB; 10 casos
+de OPI necesitan 1024. Se calcula con 3 caracteres por token, más la respuesta y 256 tokens de margen,
+redondeado a 1024. Un contexto escrito a mano menor que el que necesita el caso más largo se rechaza: Ollama
+(0.40.7) no da error, recorta el principio del prompt sin avisar, con el `system` de la tarea legítima. En una
+sola conversación, el contexto no pasa del máximo del modelo; cuando la conversación ya no cabe, salen de ella
+los casos más antiguos (ventana deslizante) y cada resultado guarda en `history` cuántos casos anteriores vio.
+Cuando un modelo no cabe entero en la GPU, la web dice qué parte va a la CPU (Ollama;
+LM Studio no lo informa) y el informe lo guarda en `on_gpu`. En Ollama va en cada petición; LM
 Studio fija el contexto al cargar el modelo, así que el adaptador lo recarga si estaba cargado con menos
 (primero con la caché del contexto en la GPU y, si no cabe, en la RAM, que es más lento).
 
@@ -243,9 +270,8 @@ Studio fija el contexto al cargar el modelo, así que el adaptador lo recarga si
   carga el modelo con el contexto que necesitan. Nunca durante una ejecución.
 - **Un solo modelo en la GPU.** Antes de cargar uno, se descargan los demás de Ollama y de LM Studio: en
   una GPU de 4 GB, un segundo modelo cargado manda el nuevo casi entero a la CPU.
-- **Sin recargas por el contexto.** En automático el contexto es siempre el mismo (el del caso más largo),
-  así que solo cambia si cambias el máximo de tokens de respuesta o escribes uno a mano (Ollama recarga
-  ante cualquier cambio de `num_ctx`).
+- **Pocas recargas por el contexto.** Ollama recarga ante cualquier cambio de `num_ctx`: cambiar de casos
+  puede recargar el modelo (unos segundos), pero el redondeo a 1024 evita la mayoría.
 - **Ollama lo mantiene 30 minutos** (`keep_alive`), en vez de los 5 por defecto.
 
 Con esto, si usas LM Studio u Ollama para otra cosa a la vez, InjectBench te descarga esos modelos.

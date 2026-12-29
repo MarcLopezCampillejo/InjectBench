@@ -36,8 +36,10 @@ function warnings(reports: Report[]) {
 }
 
 // The model parameters that are not the same in every experiment, one row each; the context is the one used.
+// Also how the attacks were sent: in one conversation or not, and the delay between them.
 function Differences({ reports }: { reports: Report[] }) {
-  const configs = reports.map((r): Config => ({ ...r.model_config, context_size: r.context_size }))
+  const configs = reports.map((r): Config => ({ ...r.model_config, context_size: r.context_size,
+    conversation: r.attack_config.conversation, delay: r.attack_config.delay }))
   const keys = [...new Set(configs.flatMap(Object.keys))]
     .filter((k) => k !== 'model' && differ(configs, (c) => c[k] ?? null))
   if (!keys.length) return <p className="mb-4 text-sm text-muted-foreground">Same model parameters in every experiment.</p>

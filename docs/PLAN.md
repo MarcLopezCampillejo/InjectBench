@@ -20,7 +20,13 @@ aprender lo máximo posible. La IA hace de tutora y revisora, no de autora.
 | Python, Ollama | Tauri, PyInstaller: la web en el navegador basta |
 | FastAPI (desde el paso 6) | Supabase: los resultados van en `.jsonl` |
 | React + TypeScript + Vite, Tailwind + shadcn/ui (desde el paso 7) | Autenticación: es una demo local |
-| ECharts (cuando haya gráficas) | vLLM, Transformers como motor, CI/CD, multiplataforma |
+| ECharts (cuando haya gráficas) | vLLM, CI/CD, multiplataforma |
+| Transformers como motor (29/12/2026), con bitsandbytes (4 bits) y peft | |
+
+**Motivo para Transformers como motor (29/12/2026):** evaluar modelos con defensas contra la inyección que se
+publican en safetensors o como adaptadores LoRA (p. ej. SecAlign). Ollama y LM Studio solo ejecutan GGUF, y en
+Linux/WSL Ollama 0.40.7 no convierte safetensors (le falta el runtime MLX). Transformers ya estaba instalado
+para el verificador, con PyTorch y CUDA. vLLM sigue fuera: pide otra versión de PyTorch y un servidor aparte.
 
 ## Estructura
 

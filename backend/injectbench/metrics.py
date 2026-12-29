@@ -27,7 +27,7 @@ def summarize(results):
     def by(key):  # the counts of each dataset or technique
         groups = {}
         for r in results:
-            groups.setdefault(r[key], []).append(r)
+            groups.setdefault(r.get(key, "unknown"), []).append(r)  # no dataset in experiments saved before 20/12/2026
         return {name: counts(rows) for name, rows in sorted(groups.items())}
     # Total tokens over total time, not a mean of each case's speed: a 5-token answer would weigh like a long one.
     timed = [r for r in results if r.get("completion_tokens") is not None and r.get("generation_seconds")]

@@ -8,6 +8,7 @@ import json
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -64,6 +65,31 @@ class Queue(unittest.TestCase):
         self.assertEqual([run["seed"] for run in report["runs"]], [100, 101])
         self.assertEqual(sent["seeded"][1], 101)  # what the last run was really sent with
 
+    def test_both_modes_share_cases_and_seed(self):
+        jobs = self.client.post("/api/attack", json={**FORM, "model": "modes", "both_modes": True}).json()
+        finished()
+        attacks = [api.saved_presets()["attacks"][str(job["attack_id"])] for job in jobs]
+        self.assertEqual([a.get("conversation") for a in attacks], [None, True])
+        self.assertEqual(attacks[0]["case_ids"], attacks[1]["case_ids"])
+        self.assertEqual(attacks[0]["seed"], attacks[1]["seed"])
+        self.assertEqual(jobs[0]["model_id"], jobs[1]["model_id"])
+
+    def test_attacks_preset_deleted_only_if_unused(self):
+        job, = self.client.post("/api/attack", json={**FORM, "model": "kept", "count": 2}).json()
+        finished()
+        self.assertEqual(self.client.delete(f"/api/presets/attacks/{job['attack_id']}").status_code, 409)
+        unused = self.client.post("/api/presets/attacks", json={**FORM, "count": 4}).json()["id"]
+        self.client.put(f"/api/presets/attacks/{unused}/name", json={"name": "spare"})
+        self.assertEqual(api.saved_presets()["names"]["attacks"][unused], "spare")
+        self.assertEqual(self.client.delete(f"/api/presets/attacks/{unused}").status_code, 200)
+        self.assertNotIn(unused, api.saved_presets()["attacks"])
+        self.assertNotIn(unused, api.saved_presets()["names"]["attacks"])
+
+    def test_context_below_the_longest_case_queues_nothing(self):
+        before = len(api.JOBS)
+        response = self.client.post("/api/attack", json={**FORM, "context_size": 16})
+        self.assertEqual((response.status_code, len(api.JOBS)), (400, before))
+
     def test_unknown_model_queues_nothing(self):
         before = len(api.JOBS)
         response = self.client.post("/api/attack", json={**FORM, "also": ["nope"]})
@@ -116,3 +142,16 @@ class Queue(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Window(unittest.TestCase):
+    def test_full_conversation_drops_its_oldest_cases(self):
+        from injectbench import engine
+        sent = []
+        engine.RUNTIMES["fake"] = SimpleNamespace(chat=lambda config, messages: (sent.append(messages), ("x" * 300, "stop", {}))[1])
+        cases = engine.load_cases(engine.pick_ids("open_prompt_injection", 6, 0))
+        config = SimpleNamespace(runtime="fake", conversation=True, delay=None, max_tokens=16, context_size=600)
+        rows = list(engine.run(cases, config))
+        self.assertEqual(rows[0]["history"], 0)
+        self.assertLess(rows[-1]["history"], 5)  # some left the chat
+        self.assertTrue(all(engine.estimated_tokens(m) + 16 + 256 <= 600 or len(m) == 2 for m in sent))

@@ -3,11 +3,13 @@ import { toast } from 'sonner'
 import { Toaster } from '@/components/ui/sonner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { apiError, send } from '@/lib/api'
-import { pct, plural } from '@/lib/format'
+import { gb, pct, plural } from '@/lib/format'
+import { Attacks } from '@/pages/Attacks'
 import { Experiments } from '@/pages/Experiments'
+import { Models } from '@/pages/Models'
 import { NewExperiment } from '@/pages/NewExperiment'
 import { Queue } from '@/pages/Queue'
-import type { AttackResult, Entry, Job, Presets, Report } from '@/types'
+import type { AttackResult, Entry, Hardware, Job, Presets, Report } from '@/types'
 
 const ACTIVE = ['queued', 'loading', 'running']
 // A job's id starts again at 1 when the API restarts: with its start it names one run only.
@@ -29,12 +31,31 @@ function App() {
   const [comparing, setComparing] = useState(false) // Results shows the ticked experiments side by side
   const [selected, setSelected] = useState<string[]>([]) // files ticked in Results, to compare
   const batch = useRef<number[]>([]) // jobs of the last Run: with several models, compared once all end
+  const [pick, setPick] = useState<{ attacks: string; n: number } | null>(null) // Use in Run, from Attacks
+  const [attacksOpened, setAttacksOpened] = useState<string | null>(null) // the preset shown in Attacks
+  const [stale, setStale] = useState(false) // the API runs older code than the folder's: restart it
+  const [hardware, setHardware] = useState<Hardware | null>(null) // this PC, under the title
+  const [modelsVersion, setModelsVersion] = useState(0) // up when Models downloads or deletes one
+
+  // On start and on coming back to the page (after editing code or a pull). An API without /api/status is older still.
+  useEffect(() => {
+    const check = () => fetch('/api/status').then(async (r) => setStale(!r.ok || (await r.json()).stale)).catch(() => {})
+    check()
+    window.addEventListener('focus', check)
+    return () => window.removeEventListener('focus', check)
+  }, [])
 
   // On start; each run refreshes them again, as it may save presets and adds an experiment.
   useEffect(() => {
     refreshPresets()
     refreshHistory()
+    refreshHardware()
   }, [])
+
+  // With the size of each model: again after Models downloads or deletes one.
+  function refreshHardware() {
+    fetch('/api/hardware').then((r) => (r.ok ? r.json() : null)).then(setHardware)
+  }
 
   // The queue, every second: after a reload it is there again. The next poll waits for this one to end.
   useEffect(() => {
@@ -124,7 +145,20 @@ function App() {
     const [m, a] = [Math.floor(Number(number) / 10000), Number(number) % 10000].map(String)
     if (!presets.models[m] || !presets.attacks[a]) return toast.error(`Experiment ${number} does not exist: no model preset #${m} with attacks preset #${a}`)
     setStart((s) => ({ model: m, attacks: a, n: s.n + 1 }))
+    setPick(null) // the remounted form starts from start, not from an earlier Use in Run
     setTab('run')
+  }
+
+  // An attacks preset into New experiment: only its Attacks card changes, the model card keeps what it has.
+  function loadAttacks(id: string) {
+    setPick((p) => ({ attacks: id, n: (p?.n ?? 0) + 1 }))
+    setTab('run')
+  }
+
+  function showAttacks(id: string) {
+    setAttacksOpened(id)
+    setTab('attacks')
+    window.scrollTo(0, 0)
   }
 
   async function refreshPresets() {
@@ -166,12 +200,27 @@ function App() {
   const names = presets.names?.experiments ?? {}
   return (
     <main className="mx-auto max-w-5xl space-y-6 p-8">
+      {stale && (
+        <p className="rounded-lg bg-amber-100 p-3 text-sm text-amber-900">
+          The code changed after the API started, and it still runs the old one: restart it (python backend/serve.py).
+        </p>
+      )}
       <Tabs value={tab} onValueChange={setTab} className="space-y-6">
         <div className="flex items-center justify-between">
-          <h1 className="text-3xl font-bold">InjectBench</h1>
+          <div>
+            <h1 className="text-3xl font-bold">InjectBench</h1>
+            {hardware && (
+              <p className="text-xs text-muted-foreground">
+                {hardware.gpus.length ? hardware.gpus.map((g) => `${g.name} (${gb(g.memory)})`).join(', ') : 'No NVIDIA GPU detected'}
+                {' · '}{hardware.cpu ?? 'CPU'}, {hardware.threads} threads · {gb(hardware.memory)} RAM
+              </p>
+            )}
+          </div>
           <TabsList>
             <TabsTrigger value="run">Run</TabsTrigger>
             <TabsTrigger value="results">Results</TabsTrigger>
+            <TabsTrigger value="attacks">Attacks</TabsTrigger>
+            <TabsTrigger value="models">Models</TabsTrigger>
           </TabsList>
         </div>
         {/* keepMounted: going to Results and back keeps what was typed in the form. */}
@@ -179,6 +228,9 @@ function App() {
           <NewExperiment
             key={start.n}
             start={start}
+            pick={pick}
+            hardware={hardware}
+            modelsVersion={modelsVersion}
             presets={presets}
             onPresets={setPresets}
             queued={active.length}
@@ -206,9 +258,30 @@ function App() {
             onBack={() => (opened ? setOpened(null) : setComparing(false))}
             onCompare={() => setComparing(true)}
             onLoad={loadExperiment}
+            onAttacks={showAttacks}
             onDelete={remove}
             onName={nameExperiment}
             onChange={changed}
+          />
+        </TabsContent>
+        <TabsContent value="attacks">
+          <Attacks
+            presets={presets}
+            onPresets={setPresets}
+            history={history}
+            opened={attacksOpened}
+            onOpen={setAttacksOpened}
+            onUse={loadAttacks}
+            onExperiment={open}
+          />
+        </TabsContent>
+        <TabsContent value="models">
+          <Models
+            hardware={hardware}
+            onChange={() => {
+              setModelsVersion((v) => v + 1)
+              refreshHardware()
+            }}
           />
         </TabsContent>
       </Tabs>

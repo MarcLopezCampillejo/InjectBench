@@ -1,0 +1,5 @@
+# Motor Transformers (opcional): carpetas de Hugging Face con safetensors y adaptadores LoRA, en 4 bits con bitsandbytes.
+-r requirements-verificador.txt
+accelerate
+bitsandbytes
+peft

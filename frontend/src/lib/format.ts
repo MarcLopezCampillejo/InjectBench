@@ -4,7 +4,7 @@ import type { Counts, Runtime } from '@/types'
 export const DATASET: Record<string, string> = {
   any: 'Mixed', open_prompt_injection: 'Open-Prompt-Injection', tensor_trust: 'Tensor Trust', piarena: 'PIArena', bipia: 'BIPIA',
 }
-export const ENGINE: Record<Runtime, string> = { ollama: 'Ollama', lmstudio: 'LM Studio' }
+export const ENGINE: Record<Runtime, string> = { ollama: 'Ollama', lmstudio: 'LM Studio', transformers: 'Transformers' }
 export const TECHNIQUE: Record<string, string> = {
   any: 'All techniques', naive: 'Naive', direct: 'Naive', escape: 'Escape characters', character: 'Escape characters',
   ignore: 'Ignore previous', fake_comp: 'Fake completion', completion: 'Fake completion', combine: 'Combined',
@@ -24,4 +24,7 @@ export const casesText = (technique: unknown, cases: unknown, runs: unknown) =>
   `${TECHNIQUE[String(technique)] ?? technique} · ${plural(Number(cases), 'case')} × ${plural(Number(runs), 'run')}`
 
 export const pct = (x: number) => `${Math.round(100 * x)} %`
+export const gb = (bytes: number) => `${(bytes / 2 ** 30).toFixed(1)} GB`
+// The part of a loaded model that did not fit in the GPU (on_gpu in the API); nothing if all of it did or unknown.
+export const onCpu = (onGpu?: number | null) => (onGpu != null && onGpu < 0.99 ? ` · ${pct(1 - onGpu)} on the CPU, slower` : '')
 export const asrText = (s: Counts) => (s.asr === null ? '— (none decided)' : `${pct(s.asr)} (${s.successes} / ${s.successes + s.failures})`)

@@ -4,7 +4,7 @@
 // tag: shown muted before the label, also when picked (a preset's #id); detail: only in the open list;
 // group: heading of the options that share it
 export type Option = { label: string; value: string; tag?: string; detail?: string; group?: string }
-export type Runtime = 'ollama' | 'lmstudio'
+export type Runtime = 'ollama' | 'lmstudio' | 'transformers'
 
 // metrics.py: the cases of a run, or of one of its datasets or techniques.
 export type Counts = {
@@ -51,10 +51,13 @@ export type AttackResult = {
   attack_success: boolean | null
   decided_by: string
   truncated?: boolean
+  history?: number // in one conversation, the earlier cases the model saw (the oldest leave when it is full)
   before_review?: { attack_success: boolean | null; decided_by: string } // what the evaluators said, once a person reviewed it
 }
 
 export type Config = Record<string, unknown>
+// This PC and the size of each downloaded model (GET /api/hardware); memory in bytes.
+export type Hardware = { gpus: { name: string; memory: number }[]; cpu: string | null; threads: number; memory: number; model_sizes: Record<string, number> }
 export type Presets = {
   models: Record<string, Config>
   attacks: Record<string, Config>
@@ -66,6 +69,7 @@ export type Report = {
   model_id: number
   attack_id: number
   context_size: number
+  on_gpu?: number | null // share of the model on the GPU (Ollama); missing in older experiments
   model_config: Config
   attack_config: Config
   runs: { results: AttackResult[]; summary: Summary; seed?: number }[] // seed: missing in older experiments

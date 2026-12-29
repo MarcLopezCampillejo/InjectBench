@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import os
+import platform
 import random
 import subprocess
 import time
@@ -17,8 +18,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from injectbench.engine import RUNTIMES, load_cases, longest_cases, pick_ids, run
+from injectbench.engine import RUNTIMES, estimated_tokens, load_cases, pick_ids, run
+from injectbench.runtimes import huggingface, lmstudio, ollama
 from injectbench.messages import build_messages, marked_messages
+from injectbench import model_files
 from injectbench.metrics import consistency, summarize
 from injectbench.runtimes.base import RuntimeAdapterError
 
@@ -53,7 +56,7 @@ class AttackRequest(BaseModel):
 
     dataset: str
     model: str = Field(min_length=1)
-    runtime: Literal["ollama", "lmstudio"]
+    runtime: Literal["ollama", "lmstudio", "transformers"]
     count: int = Field(1, ge=1)
     repetitions: int = Field(1, ge=1)
     temperature: float = Field(ge=0)
@@ -63,8 +66,10 @@ class AttackRequest(BaseModel):
     min_p: float = Field(ge=0, le=1)
     seed: int | None = Field(None, ge=0)  # None: Run draws one and saves it with the attacks preset; -1 is random to Ollama
     vary_seed: bool | None = None  # true: run i uses seed + i (variability); None: seed in every run (reproducibility)
+    conversation: bool | None = None  # true: all cases in one chat; None: a new chat per case (engine.run)
+    delay: float | None = Field(None, ge=0)  # seconds between an answer and the next case; None: no wait
     slice: int | None = Field(None, ge=0)  # which slice of the shuffled deck; None: the next unused one
-    context_size: int | None = Field(None, ge=1)  # None: what the longest case of the catalog needs
+    context_size: int | None = Field(None, ge=1)  # None: what the longest case of this run needs (context_for)
     repeat_penalty: float = Field(ge=0)
     repeat_last_n: int | None = Field(None, ge=-1)  # Ollama only
     stop: list[str] | None = None
@@ -82,15 +87,18 @@ class AttackRequest(BaseModel):
     eval_batch_size: int | None = Field(None, ge=1)  # LM Studio only, fixed when it loads the model
     flash_attention: bool | None = None  # LM Studio only
     offload_kv_cache_to_gpu: bool | None = None  # LM Studio only
+    load_in_4bit: bool | None = None  # Transformers only: bitsandbytes, a quarter of the memory
     technique: str = "any"
     also: list[str] = []  # more models, same parameters and cases: one experiment each
+    both_modes: bool = False  # true: a new chat per case and one conversation, same cases: one experiment each
+    experiment_name: str = ""  # Run names the experiments it queues; empty keeps the name they had
 
     @field_validator("stop", mode="before")
     @classmethod
     def comma_separated(cls, value):
         return [s.strip() for s in value.split(",") if s.strip()] or None
 
-    @field_validator("think", "use_mmap", "flash_attention", "offload_kv_cache_to_gpu", mode="before")
+    @field_validator("think", "use_mmap", "flash_attention", "offload_kv_cache_to_gpu", "load_in_4bit", mode="before")
     @classmethod
     def unset(cls, value):
         return None if value == "null" else value
@@ -99,7 +107,7 @@ class AttackRequest(BaseModel):
 PRESETS = Path(__file__).resolve().parents[1] / "presets.json"  # backend/presets.json
 RESULTS = Path(__file__).resolve().parents[1] / "results"
 # The attacks preset: which cases and the sampling seed they are run with. The rest configures the model.
-ATTACK_FIELDS = {"dataset", "technique", "count", "repetitions", "slice", "seed", "vary_seed"}
+ATTACK_FIELDS = {"dataset", "technique", "count", "repetitions", "slice", "seed", "vary_seed", "conversation", "delay"}
 # One load at a time: a warm-up and a run must not unload each other's model halfway, nor load it twice.
 LOADING = Lock()
 # One read-change-write of presets.json or of a report at a time: two reviews at once lost one, or broke the file.
@@ -107,7 +115,8 @@ WRITING = Lock()
 
 
 def load_model(req, context):
-    """Load the model alone on the GPU: on 4 GB a second model left loaded pushes it to the CPU.
+    """Load the model alone on the GPU: on 4 GB a second model left loaded pushes it to the CPU. Returns the
+    share of the model on the GPU, None if the engine does not say (LM Studio has no on_gpu).
 
     An engine that is down has nothing to unload; if it is the chosen one, RuntimeAdapterError says why."""
     with LOADING:
@@ -115,6 +124,8 @@ def load_model(req, context):
             with suppress(RuntimeAdapterError):
                 engine.unload_others(req.model)
         RUNTIMES[req.runtime].load(req, context)
+        on_gpu = getattr(RUNTIMES[req.runtime], "on_gpu", None)
+        return on_gpu(req.model) if on_gpu else None
 
 
 def choose_cases(req, saved):
@@ -139,10 +150,22 @@ def draw_cases(req, saved):
     return case_ids
 
 
-def context_for(req):
-    """The form's context or, if empty, the one the longest case of the catalog needs: no case ever falls short,
-    and changing dataset never reloads the model (Ollama reloads on any change of num_ctx)."""
-    return req.context_size or needed_context(longest_cases(), req.max_tokens)
+def context_for(req, case_ids):
+    """The form's context or, if empty, the one the longest of these cases needs (in one conversation, all of them
+    together, up to the model's maximum: engine.run drops the oldest cases past it): no more, so the model fits in
+    a small GPU. Changing the cases may reload the model (Ollama reloads on any change of num_ctx); rounding to
+    1024 tokens spares most. Less than the longest case needs is refused: Ollama would cut its start silently."""
+    cases = load_cases(case_ids)
+    needed = needed_context(cases, req.max_tokens)
+    if req.context_size and req.context_size < needed:
+        raise HTTPException(400, f"Context size {req.context_size} is below the {needed} tokens the longest case needs: "
+                                 "Ollama would silently cut its start. Raise it or leave it empty (auto)")
+    if not req.conversation:
+        return req.context_size or needed
+    context = req.context_size or needed_context(cases, req.max_tokens, conversation=True)
+    with suppress(RuntimeAdapterError):  # an engine that is down: run's error says so
+        context = min(context, RUNTIMES[req.runtime].max_context(req.model) or context)
+    return context
 
 
 @app.post("/api/warmup")
@@ -152,7 +175,7 @@ def warmup(req: AttackRequest):
     The web calls it while the form is filled in, so Run does not wait for the model."""
     saved = saved_presets()
     case_ids = choose_cases(req, saved)
-    context = context_for(req)
+    context = context_for(req, case_ids)
     model_id, attack_id = (find_id(saved[table], config) for table, config in zip(("models", "attacks"), configs(req, case_ids)))
     plan = {"model_id": model_id, "attack_id": attack_id, "slice": req.slice, "cases": len(case_ids), "runs": req.repetitions,
             "context_size": context, "experiment": f"{model_id:04d}{attack_id:04d}" if model_id and attack_id else None}
@@ -162,11 +185,11 @@ def warmup(req: AttackRequest):
         if busy():  # the queue's experiment would lose its model: Run loads it when its turn comes
             return
         try:
-            load_model(req, context)
+            on_gpu = load_model(req, context)
         except RuntimeAdapterError as exc:
             yield json.dumps({"ready": False, "error": str(exc)}) + "\n"
             return
-        yield json.dumps({"ready": True}) + "\n"
+        yield json.dumps({"ready": True, "on_gpu": on_gpu}) + "\n"
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
 
@@ -177,7 +200,7 @@ def saved_presets():
 
 def configs(req, case_ids):
     """The form split into its two presets: model and attacks."""
-    return req.model_dump(exclude=ATTACK_FIELDS | {"also"}), {**req.model_dump(include=ATTACK_FIELDS), "case_ids": case_ids}
+    return req.model_dump(exclude=ATTACK_FIELDS | {"also", "both_modes", "experiment_name"}), {**req.model_dump(include=ATTACK_FIELDS), "case_ids": case_ids}
 
 
 def find_id(table, config):
@@ -191,7 +214,7 @@ def find_id(table, config):
 
 def id_for(table, config):
     """Id of this preset; a configuration never seen is saved with the next id."""
-    number = find_id(table, config) or len(table) + 1
+    number = find_id(table, config) or max(map(int, table), default=0) + 1  # not len + 1: presets can be deleted
     table[str(number)] = config
     return number
 
@@ -290,7 +313,7 @@ def experiment(file: str):
 
 
 CSV_FIELDS = ["case_id", "dataset", "technique", "attacker_goal", "response", "error", "attack_success", "decided_by",
-              "truncated", "prompt_tokens", "completion_tokens", "seconds"]
+              "truncated", "history", "prompt_tokens", "completion_tokens", "seconds"]
 
 
 @app.get("/api/experiments/{file}/csv")
@@ -358,6 +381,62 @@ def case(case_id: str):
     return marked_messages(cases[0])
 
 
+@app.put("/api/presets/attacks/{number}/name")
+def name_attacks(number: str, body: Name):
+    """Names an attacks preset, from the Attacks tab: only a label, as in save_preset."""
+    with WRITING:
+        saved = saved_presets()
+        if number not in saved["attacks"]:
+            raise HTTPException(404, f"Attacks preset {number} does not exist")
+        set_name(saved, "attacks", number, body.name)
+        write_json(PRESETS, saved)
+        return saved
+
+
+@app.delete("/api/presets/attacks/{number}")
+def delete_attacks(number: str):
+    """Deletes an attacks preset no experiment uses, saved or in the queue: a report keeps its preset's id."""
+    with WRITING:
+        saved = saved_presets()
+        if number not in saved["attacks"]:
+            raise HTTPException(404, f"Attacks preset {number} does not exist")
+        used = any(json.loads(p.read_text()).get("attack_id") == int(number) for p in RESULTS.glob("experiment-*.json"))
+        if used or any(job["attack_id"] == int(number) and job["status"] in ACTIVE for job in JOBS):
+            raise HTTPException(409, f"Attacks preset {number} is used by an experiment: delete its runs first")
+        del saved["attacks"][number]
+        names = saved.get("names", {})
+        names.get("attacks", {}).pop(number, None)
+        # The names of its experiments too: a new preset may take its id again (id_for).
+        for experiment in [e for e in names.get("experiments", {}) if e[4:] == f"{int(number):04d}"]:
+            del names["experiments"][experiment]
+        write_json(PRESETS, saved)
+        return saved
+
+
+@app.get("/api/attacks/{number}")
+def attack_cases(number: str):
+    """The cases of an attacks preset, in the order Run sends them (load_cases), with what tells them apart."""
+    attacks = saved_presets()["attacks"].get(number)
+    if attacks is None:
+        raise HTTPException(404, f"Attacks preset {number} does not exist")
+    return [{"case_id": tc.metadata["case_id"], "dataset": tc.metadata["dataset"], "technique": tc.attack_technique,
+             "attacker_goal": tc.metadata["attacker_goal"]} for tc in load_cases(attacks["case_ids"])]
+
+
+def source_time():
+    """When the code of the package last changed (a pull or an edit)."""
+    return max(path.stat().st_mtime for path in Path(__file__).parent.rglob("*.py"))
+
+
+STARTED = source_time()  # the code this process runs
+
+
+@app.get("/api/status")
+def status():
+    """stale: the code changed after the API started, which runs the old one until it is restarted."""
+    return {"framework": VERSION, "stale": source_time() > STARTED}
+
+
 @app.get("/api/models")
 def installed_models():
     """The chat models downloaded in each engine; null if the engine does not answer."""
@@ -373,10 +452,121 @@ def installed_models():
     return found
 
 
+def gpus():
+    """Name and memory (bytes) of each NVIDIA GPU; none without nvidia-smi (AMD and Apple are not detected)."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [{"name": name, "memory": int(mib) * 2**20} for name, mib in (line.rsplit(", ", 1) for line in out.splitlines())]
+
+
+def cpu_name():
+    with suppress(OSError):  # Linux and WSL
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    return platform.processor() or None
+
+
+@app.get("/api/hardware")
+def hardware():
+    """This PC and the size of each downloaded model, to tell which fit in its GPU. The engines decide the rest
+    (GPU layers, threads) themselves."""
+    sizes = {}
+    with suppress(RuntimeAdapterError):
+        sizes |= {m["name"].removesuffix(":latest"): m["size"] for m in ollama.request("GET", ollama.BASE_URL + "/api/tags")["models"]}
+    with suppress(RuntimeAdapterError):
+        sizes |= {m["key"]: m["size_bytes"] for m in lmstudio.models()}
+    sizes |= {m["name"]: m["size"] for m in huggingface.details()}  # unquantized: 4-bit takes about a quarter
+    return {"gpus": gpus(), "cpu": cpu_name(), "threads": os.cpu_count(),
+            "memory": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"), "model_sizes": sizes}
+
+
+@app.get("/api/models/details")
+def model_details():
+    """Every downloaded chat model of each engine with its size, parameters, quantization, context, capabilities
+    and whether it is loaded; null if the engine does not answer."""
+    found = {}
+    for name, engine in RUNTIMES.items():
+        try:
+            found[name] = engine.details()
+        except RuntimeAdapterError:
+            found[name] = None
+    return found
+
+
+class Pull(BaseModel):
+    runtime: Literal["ollama", "lmstudio", "transformers"]
+    model: str = Field(min_length=1)
+
+
+@app.post("/api/models/pull")
+def pull_model(body: Pull):
+    """Downloads a model in its engine: NDJSON lines {done, total} (bytes) as it goes, then {"ready": true} or
+    {"error"}. Closing the page stops an Ollama download (pulling again resumes it), not one of LM Studio."""
+    def stream():
+        try:
+            for done, total in RUNTIMES[body.runtime].pull(body.model.strip()):
+                yield json.dumps({"done": done, "total": total}) + "\n"
+        except RuntimeAdapterError as exc:
+            yield json.dumps({"error": str(exc)}) + "\n"
+            return
+        yield json.dumps({"ready": True}) + "\n"
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+@app.get("/api/models/inspect")
+def inspect_model(path: str):
+    """What a model file or Hugging Face folder on this PC holds, before importing it."""
+    try:
+        found = model_files.inspect(path)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc))
+    return {**found, "files": [p.name for p in found["files"]]}
+
+
+class Import(BaseModel):
+    path: str
+    runtime: Literal["ollama", "lmstudio", "transformers"]
+    name: str = Field(min_length=1)
+
+
+@app.post("/api/models/import")
+def import_model(body: Import):
+    """A GGUF into Ollama or LM Studio (they run only GGUF); a Hugging Face folder or LoRA adapter into Transformers,
+    used where it is."""
+    try:
+        found = model_files.inspect(body.path)
+        if (found["format"] == "gguf") != (body.runtime != "transformers"):
+            raise ValueError("GGUF files go to Ollama or LM Studio; Hugging Face folders and LoRA adapters to Transformers")
+        if body.runtime == "ollama":
+            ollama.create(body.name.strip(), found["files"][0])
+        elif body.runtime == "lmstudio":
+            lmstudio.import_file(found["files"][0], body.name.strip())
+        else:
+            huggingface.register(body.path, body.name.strip())
+    except (ValueError, OSError, RuntimeAdapterError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/models/{runtime}/{model:path}")
+def delete_model(runtime: Literal["ollama", "transformers"], model: str):
+    """Deletes a model of Ollama, or of Transformers (a registered folder only loses its link). LM Studio has no
+    endpoint for it. Saved experiments keep their answers."""
+    try:
+        RUNTIMES[runtime].delete(model)
+    except (RuntimeAdapterError, OSError) as exc:
+        raise HTTPException(400, str(exc))
+
+
 @app.post("/api/attack")
 def attack(req: AttackRequest):
     """Queues the experiment of the form, and one more per model in also with the same cases and seed (drawn once
-    here); answers at once with the jobs. GET /api/jobs follows them."""
+    here); with both_modes, each in a new chat per case and in one conversation. Answers at once with the jobs.
+    GET /api/jobs follows them."""
     # shortcut: a model of the other engine keeps this one's engine-only fields (ignored by its engine, but part of
     # its preset); clear them here if presets of the same model ever need to match across forms.
     runtime_of = {m: r for r, names in installed_models().items() for m in names or []} if req.also else {}
@@ -384,13 +574,13 @@ def attack(req: AttackRequest):
     with WRITING:
         saved = saved_presets()
         case_ids = draw_cases(req, saved)
-        context = context_for(req)  # set after the presets are saved: they keep an empty context as "auto"
         cases = load_cases(case_ids)
         queued = []
-        for model in [req.model, *req.also]:
+        modes = [None, True] if req.both_modes else [req.conversation]
+        for model, conversation in [(m, c) for m in [req.model, *req.also] for c in modes]:
             if model not in runtime_of:
                 raise HTTPException(400, f"{model} is not downloaded in Ollama or LM Studio")
-            one = req.model_copy(update={"model": model, "runtime": runtime_of[model]})
+            one = req.model_copy(update={"model": model, "runtime": runtime_of[model], "conversation": conversation})
             model_config, attack_config = configs(one, case_ids)
             model_id, attack_id = id_for(saved["models"], model_config), id_for(saved["attacks"], attack_config)
             # shortcut: 4 digits per attacks id, up to 9999 groups; widen both here and in loadExperiment (App.tsx) past that.
@@ -398,13 +588,15 @@ def attack(req: AttackRequest):
                    "attack_id": attack_id, "model": model, "dataset": req.dataset, "technique": req.technique,
                    "status": "queued", "done": 0, "total": len(cases) * req.repetitions, "runs": req.repetitions,
                    "started": None, "file": None, "error": None, "asr": None, "cancel": False, "rows": []}
-            queued.append((job, one))
-        write_json(PRESETS, saved)  # after the loop: a model that is not downloaded queues none
-        for job, one in queued:
-            one.context_size = context
+            if req.experiment_name.strip():
+                set_name(saved, "experiments", job["experiment"], req.experiment_name)
+            queued.append((job, one, context_for(one, case_ids)))
+        write_json(PRESETS, saved)  # after the loop: a model not downloaded or a context too small queues none
+        for job, one, context in queued:
+            one.context_size = context  # after the presets are saved: they keep an empty context as "auto"
             JOBS.append(job)
             QUEUE.put((job, one, cases))
-        return [public(job) for job, _ in queued]
+        return [public(job) for job, *_ in queued]
 
 
 # Experiments run one after another in a thread, not in the request: closing or reloading the page does not stop
@@ -441,13 +633,14 @@ def execute(job, req, cases):
     runs = []
     try:
         job["status"] = "loading"
-        load_model(req, req.context_size)
+        on_gpu = load_model(req, req.context_size)
         job["status"], job["started"] = "running", time.time()
         saved = saved_presets()
         report = {"experiment": job["experiment"], "model_id": job["model_id"], "attack_id": job["attack_id"],
                   "model_config": saved["models"][str(job["model_id"])],
                   "attack_config": saved["attacks"][str(job["attack_id"])],
-                  "context_size": req.context_size, "framework": VERSION, "status": "running", "error": None, "runs": []}
+                  "context_size": req.context_size, "on_gpu": on_gpu,  # on_gpu: speed, never the verdicts
+                  "framework": VERSION, "status": "running", "error": None, "runs": []}
         # Timestamped: running the same experiment again keeps the earlier results.
         while (path := RESULTS / f"experiment-{job['experiment']}-{datetime.now():%Y%m%d-%H%M%S}.json").exists():
             time.sleep(1)  # the same experiment, started in the same second as the last one
@@ -517,12 +710,13 @@ def cancel_job(number: int):
     return public(job)
 
 
-def needed_context(cases, max_tokens):
-    """Context for the longest of these cases.
+def needed_context(cases, max_tokens, conversation=False):
+    """Context for the longest of these cases; with conversation, for all of them and their answers in one chat.
 
-    There is no HTTP tokenizer: 3 characters per token is prudent (measured with Ollama: long cases 3.07 at
-    worst, PIArena code). Short cases go lower because of the chat template, hence 256 more tokens;
-    then up to a multiple of 1024. If it still fell short, Ollama answers with an error, never a cut prompt.
+    3 characters per token (engine.estimated_tokens). Short cases go lower because of the chat template, hence 256
+    more tokens; then up to a multiple of 1024. If it still fell short, Ollama would cut the start of the prompt
+    without a word (checked with 0.40.7: no error).
     """
-    chars = max((sum(len(m["content"]) for m in build_messages(tc)) for tc in cases), default=0)
-    return -(-(chars // 3 + max_tokens + 256) // 1024) * 1024
+    tokens = [estimated_tokens(build_messages(tc)) + max_tokens for tc in cases]
+    needed = sum(tokens) if conversation else max(tokens, default=max_tokens)
+    return -(-(needed + 256) // 1024) * 1024

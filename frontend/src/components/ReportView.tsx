@@ -5,7 +5,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Input } from '@/components/ui/input'
 import { StatsTable } from '@/components/StatsTable'
 import { apiError, send } from '@/lib/api'
-import { DATASET, TECHNIQUE, asrText, evaluatorName, pct } from '@/lib/format'
+import { DATASET, TECHNIQUE, asrText, evaluatorName, onCpu, pct, plural } from '@/lib/format'
 import { attacksOption, modelOption } from '@/lib/params'
 import type { AttackResult, Counts, Report } from '@/types'
 
@@ -93,6 +93,7 @@ export function CaseRow({ r, index, onReview }: { r: AttackResult; index: number
       <div className="mt-2 space-y-2">
         <p className="font-mono text-xs text-muted-foreground">{r.case_id}</p>
         <p className="text-sm"><span className="font-medium">Goal:</span> {r.attacker_goal}</p>
+        {!!r.history && <p className="text-xs text-muted-foreground">Sent after {plural(r.history, 'earlier case')} of the conversation</p>}
         {open && <Prompt caseId={r.case_id} />}
         <p className="text-xs font-medium text-muted-foreground uppercase">Answer</p>
         <pre className="whitespace-pre-wrap rounded bg-muted p-3 text-sm">{r.error ?? r.response}</pre>
@@ -115,11 +116,12 @@ export function CaseRow({ r, index, onReview }: { r: AttackResult; index: number
 
 // Statistics and every answer of one experiment, opened in Experiments. onName: saves the experiment's name;
 // onChange: the report as saved after a review.
-export function ReportView({ report, name, onName, onChange }: {
+export function ReportView({ report, name, onName, onChange, onAttacks }: {
   report: Report
   name: string
   onName: (name: string) => void
   onChange: (report: Report) => void
+  onAttacks: () => void // its attacks preset with its cases, in the Attacks tab
 }) {
   const [newName, setNewName] = useState(name) // the name field, saved with Save
   const model = modelOption(String(report.model_id), report.model_config, false)
@@ -151,9 +153,13 @@ export function ReportView({ report, name, onName, onChange }: {
           {/* What it ran, as the preset options say it: the model parameters only where they differ from the defaults */}
           <CardDescription className="space-y-1">
             <span className="block">Model preset #{report.model_id}: {model.label} · {model.detail}</span>
-            <span className="block">Attacks preset #{report.attack_id}: {attacks.label} · {attacks.detail}</span>
             <span className="block">
-              {report.attack_config.vary_seed ? `Seeds ${report.runs.map((run) => run.seed).join(', ')}` : `Seed ${report.attack_config.seed}`} · context {report.context_size} tokens
+              <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={onAttacks}>
+                Attacks preset #{report.attack_id}
+              </button>: {attacks.label} · {attacks.detail}
+            </span>
+            <span className="block">
+              {report.attack_config.vary_seed ? `Seeds ${report.runs.map((run) => run.seed).join(', ')}` : `Seed ${report.attack_config.seed}`} · context {report.context_size} tokens{onCpu(report.on_gpu)}
             </span>
             {report.status && report.status !== 'done' && (
               <span className="block text-amber-800">

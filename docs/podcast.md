@@ -182,8 +182,8 @@ principales: `datasets` y `test_cases`. Cada caso guarda:
 legítima, y los controles solo sirven para lo segundo.
 
 `TestCase`, en `cases.py`, es una *dataclass* (una clase de Python que solo guarda datos) con cinco campos:
-`attack_type`, `attack_input`, `context`, `attack_technique` y `metadata`. La función `testcase(row)` de
-`engine.py` convierte una fila del catálogo en un `TestCase`.
+`attack_type`, `attack_input`, `context`, `attack_technique` y `metadata`. La función `as_test_case(row)` de
+`catalog.py` convierte una fila del catálogo en un `TestCase`.
 
 ### Cómo se eligen los casos: mazos y porciones
 
@@ -437,7 +437,11 @@ Con temperatura 0 el modelo siempre elige la palabra más probable y la semilla 
 
 ---
 
-## 10. La API: `api.py`
+## 10. La API: `api.py` y `routes/`
+
+`api.py` solo arranca la API. Cada grupo de rutas está en un fichero de `routes/` (`run`, `presets`, `experiments`,
+`models`), y lo que hacen, en módulos sueltos: `form.py` (el formulario), `storage.py` (presets e informes),
+`preparation.py` (casos, contexto y carga del modelo), `jobs.py` (la cola) y `links.py` (enlaces de modelos).
 
 ### FastAPI y la validación
 
@@ -551,9 +555,10 @@ salir de la carpeta.
 frontend/src/
 ├── App.tsx          las dos secciones y el estado que comparten
 ├── types.ts         los tipos de lo que responde la API
-├── lib/             format.ts (nombres y formatos), params.ts (parámetros del modelo), api.ts (llamadas)
-├── pages/           NewExperiment, Queue, Experiments, Compare
-└── components/      ReportView, StatsTable y ui/ (shadcn)
+├── lib/             format.ts (nombres y formatos), params.ts (parámetros del modelo), api.ts (llamadas),
+│                    useJobs.ts (la cola)
+├── pages/           NewExperiment, Queue, Experiments, Compare, Attacks, Models
+└── components/      ReportView, CaseRow, Prompt, PresetBar, StatsTable, ConfirmDelete, Choice y ui/ (shadcn)
 ```
 
 ### `App.tsx`: el estado compartido
@@ -561,7 +566,7 @@ frontend/src/
 La web tiene dos pestañas: **Run** y **Results**. `App` guarda lo que usan las dos: la cola, los presets,
 el historial, el experimento abierto y los marcados para comparar.
 
-- **Consulta la cola cada segundo** (`refreshJobs`). Si hay un trabajo en marcha, pide solo las respuestas
+- **Consulta la cola cada segundo** (`lib/useJobs.ts`). Si hay un trabajo en marcha, pide solo las respuestas
   nuevas (`?since=`), para no descargar todo cada vez.
 - Cuando un trabajo termina, muestra un aviso con su ASR y un botón para abrirlo. Si era el último
   de un lanzamiento con varios modelos, los deja marcados para compararlos.

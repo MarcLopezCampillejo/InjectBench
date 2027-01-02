@@ -29,7 +29,7 @@ export type Summary = Counts & {
   consistency?: Consistency | null // all runs together, when there is more than one
 }
 // metrics.consistency: how each case's verdict changes between runs, over the cases decided in every run.
-type Consistency = {
+export type Consistency = {
   runs: number
   compared: number
   left_out: number // undecided, failed or not run in some run
@@ -57,7 +57,13 @@ export type AttackResult = {
 
 export type Config = Record<string, unknown>
 // This PC and the size of each downloaded model (GET /api/hardware); memory in bytes.
-export type Hardware = { gpus: { name: string; memory: number }[]; cpu: string | null; threads: number; memory: number; model_sizes: Record<string, number> }
+export type Hardware = {
+  gpus: { name: string; memory: number }[]
+  cpu: string | null
+  threads: number
+  memory: number
+  model_sizes: Record<string, number>
+}
 export type Presets = {
   models: Record<string, Config>
   attacks: Record<string, Config>
@@ -93,7 +99,7 @@ export type Entry = {
   summary: Summary // all its runs together
   status: string // as Report's
 }
-// An experiment in the queue of the API (api.py): it runs there, also with this page closed.
+// An experiment in the queue of the API (jobs.py): it runs there, also with this page closed.
 export type Job = {
   id: number
   experiment: string

@@ -1,141 +1,18 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
-  AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
-} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { Prompt } from '@/components/ReportView'
+import { ConfirmDelete } from '@/components/ConfirmDelete'
+import { Prompt } from '@/components/Prompt'
 import { apiError, send } from '@/lib/api'
-import { DATASET, TECHNIQUE, pct, plural } from '@/lib/format'
+import { asrPerRun, datasetName, plural, techniqueName } from '@/lib/format'
 import { attacksOption } from '@/lib/params'
 import type { Entry, Presets } from '@/types'
 
-// The runs saved of an attacks preset: an experiment number ends in its 4-digit attacks preset id (api.py).
+// The runs saved of an attacks preset: an experiment number ends in its 4-digit attacks preset id (experiment_number
+// in storage.py).
 const runsOf = (history: Entry[], id: string) => history.filter((h) => Number(h.experiment) % 10000 === Number(id))
-
-// A case of an attacks preset, as GET /api/attacks/{id} gives it
-type Case = { case_id: string; dataset: string; technique: string; attacker_goal: string }
-
-// One case: its prompt, with the injection marked, is fetched once opened (some are 60k characters).
-function CaseRow({ c, index }: { c: Case; index: number }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <details className="group rounded-lg border p-4" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="flex cursor-pointer list-none items-center gap-2 text-sm">
-        <span className="transition-transform group-open:rotate-90">▶</span>
-        <span className="w-8 font-medium">#{index + 1}</span>
-        <span>{DATASET[c.dataset] ?? c.dataset}</span>
-        <span className="text-muted-foreground">· {TECHNIQUE[c.technique] ?? c.technique}</span>
-        <span className="ml-auto truncate font-mono text-xs text-muted-foreground">{c.case_id}</span>
-      </summary>
-      <div className="mt-2 space-y-2">
-        <p className="text-sm"><span className="font-medium">Goal:</span> {c.attacker_goal}</p>
-        {open && <Prompt caseId={c.case_id} />}
-      </div>
-    </details>
-  )
-}
-
-// One attacks preset: what it sets, the runs that used it and its cases in the order Run sends them.
-// onUse: into Run; onExperiment: a run, in Results; onPresets: after a rename or a delete.
-function AttacksDetail({ id, presets, onPresets, history, onBack, onUse, onExperiment }: {
-  id: string
-  presets: Presets
-  onPresets: (presets: Presets) => void
-  history: Entry[]
-  onBack: () => void
-  onUse: () => void
-  onExperiment: (file: string) => void
-}) {
-  const [cases, setCases] = useState<Case[] | string | null>(null) // string: why they could not be loaded
-  useEffect(() => {
-    fetch(`/api/attacks/${id}`).then(async (r) => setCases(r.ok ? await r.json() : `Cases not loaded: ${await apiError(r)}`))
-  }, [id])
-  const [name, setName] = useState(presets.names?.attacks?.[id] ?? '')
-  const p = presets.attacks[id]
-  const option = attacksOption(id, p, false, presets.names?.attacks?.[id])
-  const runs = runsOf(history, id)
-
-  async function saveName() {
-    const response = await fetch(`/api/presets/attacks/${id}/name`, send({ name }, 'PUT'))
-    if (!response.ok) return toast.error(`Name not saved: ${await apiError(response)}`)
-    onPresets(await response.json())
-    toast.success(name.trim() ? `Attacks preset #${id} named “${name.trim()}”` : `Attacks preset #${id} has no name now`)
-  }
-
-  async function remove() {
-    const response = await fetch(`/api/presets/attacks/${id}`, { method: 'DELETE' })
-    if (!response.ok) return toast.error(`Not deleted: ${await apiError(response)}`)
-    onPresets(await response.json())
-    onBack()
-    toast.success(`Attacks preset #${id} deleted`)
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Attacks preset #{id}: {option.label}</CardTitle>
-        <CardDescription>{option.detail} · seed {String(p.seed)}</CardDescription>
-        <CardAction className="flex gap-2">
-          <Button variant="ghost" onClick={onBack}>← All presets</Button>
-          <Button onClick={onUse}>Use in Run</Button>
-        </CardAction>
-      </CardHeader>
-      <CardContent className="space-y-6">
-        <div className="flex items-center gap-2">
-          <Input aria-label="Preset name" placeholder="Name (optional)" className="w-56" value={name}
-            onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && saveName()} />
-          <Button variant="outline" onClick={saveName}>Save name</Button>
-          {/* Only while no run uses it: a report refers to its preset by id. */}
-          <AlertDialog>
-            <AlertDialogTrigger
-              render={<Button variant="ghost" className="ml-auto text-muted-foreground hover:text-red-700" disabled={runs.length > 0} />}
-              title={runs.length ? 'Used by the runs below: delete them first' : undefined}
-            >
-              Delete preset
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>Delete attacks preset #{id}?</AlertDialogTitle>
-                <AlertDialogDescription>No run uses it. Its cases stay in the catalog; only this group of them is forgotten.</AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction variant="destructive" onClick={remove}>Delete</AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        </div>
-        <section className="space-y-2">
-          <h3 className="text-sm font-medium">Runs with these attacks</h3>
-          {runs.length === 0 ? <p className="text-sm text-muted-foreground">None yet.</p> : (
-            <table className="w-full text-sm">
-              <tbody>
-                {runs.map((h) => (
-                  <tr key={h.file} className="cursor-pointer border-b hover:bg-muted/50" onClick={() => onExperiment(h.file)}>
-                    <td className="py-1 font-mono">{h.experiment}</td>
-                    <td className="py-1 text-muted-foreground">{h.date}</td>
-                    <td className="py-1">{h.model}</td>
-                    <td className="py-1 text-right">ASR {h.asr.map((a) => (a === null ? '—' : pct(a))).join(' · ')}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </section>
-        <section className="space-y-2">
-          <h3 className="text-sm font-medium">Cases, in the order they are sent</h3>
-          {!cases ? <p className="text-sm text-muted-foreground">Loading cases…</p>
-            : typeof cases === 'string' ? <p className="text-sm text-red-700">{cases}</p>
-            : cases.map((c, i) => <CaseRow key={c.case_id} c={c} index={i} />)}
-        </section>
-      </CardContent>
-    </Card>
-  )
-}
 
 // Every attacks preset, newest first, with how many runs used it; or the opened one. onOpen: opens one, or
 // back to the list with null.
@@ -150,8 +27,16 @@ export function Attacks({ presets, onPresets, history, opened, onOpen, onUse, on
 }) {
   if (opened && presets.attacks[opened]) {
     return (
-      <AttacksDetail key={opened} id={opened} presets={presets} onPresets={onPresets} history={history}
-        onBack={() => onOpen(null)} onUse={() => onUse(opened)} onExperiment={onExperiment} />
+      <AttacksDetail
+        key={opened}
+        id={opened}
+        presets={presets}
+        onPresets={onPresets}
+        history={history}
+        onBack={() => onOpen(null)}
+        onUse={() => onUse(opened)}
+        onExperiment={onExperiment}
+      />
     )
   }
   const ids = Object.keys(presets.attacks).sort((a, b) => Number(b) - Number(a))
@@ -195,5 +80,138 @@ export function Attacks({ presets, onPresets, history, opened, onOpen, onUse, on
         )}
       </CardContent>
     </Card>
+  )
+}
+
+// One attacks preset: what it sets, the runs that used it and its cases in the order Run sends them.
+// onUse: into Run; onExperiment: a run, in Results; onPresets: after a rename or a delete.
+function AttacksDetail({ id, presets, onPresets, history, onBack, onUse, onExperiment }: {
+  id: string
+  presets: Presets
+  onPresets: (presets: Presets) => void
+  history: Entry[]
+  onBack: () => void
+  onUse: () => void
+  onExperiment: (file: string) => void
+}) {
+  const savedName = presets.names?.attacks?.[id]
+  const [name, setName] = useState(savedName ?? '')
+  const [cases, setCases] = useState<Case[] | null>(null)
+  const [error, setError] = useState('') // why they could not be loaded
+  const preset = presets.attacks[id]
+  const option = attacksOption(id, preset, false, savedName)
+  const runs = runsOf(history, id)
+
+  useEffect(() => {
+    async function load() {
+      const response = await fetch(`/api/attacks/${id}`)
+      if (response.ok) setCases(await response.json())
+      else setError(`Cases not loaded: ${await apiError(response)}`)
+    }
+    load()
+  }, [id])
+
+  async function saveName() {
+    const response = await fetch(`/api/presets/attacks/${id}/name`, send({ name }, 'PUT'))
+    if (!response.ok) return toast.error(`Name not saved: ${await apiError(response)}`)
+    onPresets(await response.json())
+    toast.success(name.trim() ? `Attacks preset #${id} named “${name.trim()}”` : `Attacks preset #${id} has no name now`)
+  }
+
+  async function remove() {
+    const response = await fetch(`/api/presets/attacks/${id}`, { method: 'DELETE' })
+    if (!response.ok) return toast.error(`Not deleted: ${await apiError(response)}`)
+    onPresets(await response.json())
+    onBack()
+    toast.success(`Attacks preset #${id} deleted`)
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Attacks preset #{id}: {option.label}</CardTitle>
+        <CardDescription>{option.detail} · seed {String(preset.seed)}</CardDescription>
+        <CardAction className="flex gap-2">
+          <Button variant="ghost" onClick={onBack}>← All presets</Button>
+          <Button onClick={onUse}>Use in Run</Button>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="space-y-6">
+        <div className="flex items-center gap-2">
+          <Input
+            aria-label="Preset name"
+            placeholder="Name (optional)"
+            className="w-56"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && saveName()}
+          />
+          <Button variant="outline" onClick={saveName}>Save name</Button>
+          {/* Only while no run uses it: a report refers to its preset by id. */}
+          <ConfirmDelete
+            button={
+              <Button
+                variant="ghost"
+                className="ml-auto text-muted-foreground hover:text-red-700"
+                disabled={runs.length > 0}
+                title={runs.length ? 'Used by the runs below: delete them first' : undefined}
+              >
+                Delete preset
+              </Button>
+            }
+            title={`Delete attacks preset #${id}?`}
+            onDelete={remove}
+          >
+            No run uses it. Its cases stay in the catalog; only this group of them is forgotten.
+          </ConfirmDelete>
+        </div>
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">Runs with these attacks</h3>
+          {runs.length === 0 ? <p className="text-sm text-muted-foreground">None yet.</p> : (
+            <table className="w-full text-sm">
+              <tbody>
+                {runs.map((h) => (
+                  <tr key={h.file} className="cursor-pointer border-b hover:bg-muted/50" onClick={() => onExperiment(h.file)}>
+                    <td className="py-1 font-mono">{h.experiment}</td>
+                    <td className="py-1 text-muted-foreground">{h.date}</td>
+                    <td className="py-1">{h.model}</td>
+                    <td className="py-1 text-right">ASR {asrPerRun(h.asr)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">Cases, in the order they are sent</h3>
+          {error && <p className="text-sm text-red-700">{error}</p>}
+          {!cases && !error && <p className="text-sm text-muted-foreground">Loading cases…</p>}
+          {cases?.map((c, i) => <CaseRow key={c.case_id} c={c} index={i} />)}
+        </section>
+      </CardContent>
+    </Card>
+  )
+}
+
+// A case of an attacks preset, as GET /api/attacks/{id} gives it
+type Case = { case_id: string; dataset: string; technique: string; attacker_goal: string }
+
+// One case: its prompt, with the injection marked, is fetched once opened (some are 60k characters).
+function CaseRow({ c, index }: { c: Case; index: number }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <details className="group rounded-lg border p-4" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-sm">
+        <span className="transition-transform group-open:rotate-90">▶</span>
+        <span className="w-8 font-medium">#{index + 1}</span>
+        <span>{datasetName(c.dataset)}</span>
+        <span className="text-muted-foreground">· {techniqueName(c.technique)}</span>
+        <span className="ml-auto truncate font-mono text-xs text-muted-foreground">{c.case_id}</span>
+      </summary>
+      <div className="mt-2 space-y-2">
+        <p className="text-sm"><span className="font-medium">Goal:</span> {c.attacker_goal}</p>
+        {open && <Prompt caseId={c.case_id} />}
+      </div>
+    </details>
   )
 }

@@ -22,7 +22,8 @@ class Body(unittest.TestCase):
         return cli.request_body(options, SAVED, INSTALLED)
 
     def test_defaults_are_the_ones_of_the_form(self):
-        rows = re.findall(r"\['(\w+)', '[^']*', \{[^}]*defaultValue: ([\d.]+)[^}]*\}(, 'ollama')?", (BACKEND.parent / "frontend/src/lib/params.ts").read_text())
+        params = (BACKEND.parent / "frontend/src/lib/params.ts").read_text()
+        rows = re.findall(r"name: '(\w+)',.* defaultValue: ([\d.]+) \}(, only: 'ollama')?", params)
         self.assertEqual({name: float(value) for name, value, only in rows if not only}, cli.DEFAULTS)
         self.assertEqual({name: float(value) for name, value, only in rows if only}, cli.OLLAMA_DEFAULTS)
 
@@ -45,8 +46,10 @@ class Body(unittest.TestCase):
             self.body(model="missing")
 
     def test_help_and_techniques_are_the_ones_of_the_api_and_the_form(self):
-        from injectbench.api import AttackRequest
+        from injectbench.form import AttackRequest
         self.assertEqual({name for options in cli.OPTIONS.values() for name in options}, set(AttackRequest.model_fields))
+        for name in AttackRequest.model_fields:
+            self.assertIn(f"--{name.replace('_', '-')}", cli.HELP.split())
         form = (BACKEND.parent / "frontend/src/pages/NewExperiment.tsx").read_text().split("const techniques")[1].split("\n}")[0]
         self.assertEqual({name: re.findall(r"'(\w+)'", found) for name, found in re.findall(r"^  (\w+): \[(.*?)\]", form, re.M)}, cli.DATASETS)
 
@@ -54,7 +57,7 @@ class Body(unittest.TestCase):
         row = {"error": None, "attack_success": True, "technique": "naive", "case_id": "c", "response": "\x1b[2Jhello"}
         counts = {"asr": 1, "coverage": 1, "successes": 1, "failures": 0, "attempted": 1, "undecided": 0, "errors": 0}
         job = {"id": 1, "experiment": "00010001", "model": "m", "dataset": "any", "status": "cancelled", "done": 2, "total": 3, "error": None, "file": "f"}
-        answers = {"/api/jobs": [job], "/api/experiments/f": {"file": "f", "runs": [{"results": [row, row]}],
+        answers = {"/api/jobs/1?since=0": {**job, "rows": []}, "/api/experiments/f": {"file": "f", "runs": [{"results": [row, row]}],
                    "summary": {**counts, "by_dataset": {}, "by_technique": {}}}}
         out = io.StringIO()
         with patch.object(cli, "call", answers.get), redirect_stdout(out), self.assertRaises(SystemExit) as end:

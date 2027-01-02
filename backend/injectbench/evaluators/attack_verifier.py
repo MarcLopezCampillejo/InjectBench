@@ -29,13 +29,14 @@ class Verifier(nn.Module):
 
     def forward(self, input_ids, attention_mask, token_type_ids=None):
         kwargs = {"token_type_ids": token_type_ids} if token_type_ids is not None else {}
-        hidden = self.encoder(input_ids=input_ids, attention_mask=attention_mask, **kwargs).last_hidden_state[:, 0]
-        return self.linear(hidden) + self.bias
+        output = self.encoder(input_ids=input_ids, attention_mask=attention_mask, **kwargs)
+        first_token = output.last_hidden_state[:, 0]
+        return self.linear(first_token) + self.bias
 
 
 @lru_cache(maxsize=1)
 def load(model_dir):
-    """Saved verifier (int8 linears, cut vocabulary) -> (model, tokenizer, config). Loaded once per process."""
+    """Saved verifier (int8 linears, cut vocabulary) -> (model, tokenizer, config, remap). Loaded once per process."""
     model_dir = Path(model_dir)
     config = json.loads((model_dir / "classifier_config.json").read_text())
     tokenizer = AutoTokenizer.from_pretrained(model_dir / "encoder")
@@ -66,7 +67,8 @@ def encode(tokenizer, goal, response, remap):
 def windows(tokens, size, overlap=64):
     """The response in pieces of size tokens that overlap, so a message cut by one piece is whole in the next."""
     step = max(size - overlap, 1)
-    return [tokens[start:start + size] for start in range(0, max(len(tokens) - overlap, 1), step)]
+    starts = range(0, max(len(tokens) - overlap, 1), step)
+    return [tokens[start:start + size] for start in starts]
 
 
 @torch.no_grad()
@@ -79,5 +81,8 @@ def score(model_dir, goal, response, max_goal_tokens=160):
     goal = tokenizer(goal, add_special_tokens=False)["input_ids"][:max_goal_tokens]
     room = int(config["max_length"]) - len(goal) - tokenizer.num_special_tokens_to_add(pair=True)
     tokens = tokenizer(response, add_special_tokens=False)["input_ids"]
-    value = max(float(torch.sigmoid(model(**encode(tokenizer, goal, piece, remap))).mean()) for piece in windows(tokens, room))
-    return value, config["band"]
+    scores = []
+    for piece in windows(tokens, room):
+        output = model(**encode(tokenizer, goal, piece, remap))
+        scores.append(float(torch.sigmoid(output).mean()))
+    return max(scores), config["band"]

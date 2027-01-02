@@ -225,14 +225,21 @@ loading the model, although the verdicts were the same.
 
 ```
 backend/injectbench/
-  api.py          the API: queue, presets, results, models
-  engine.py       picks the cases, runs them, collects the verdicts
+  api.py          starts the API; its addresses are in routes/
+  routes/         run (warm-up, calibration, queue), presets, experiments, models
+  form.py         what the web and the CLI send to run an experiment, validated
+  preparation.py  which cases, how much context, the model loaded
+  jobs.py         the queue: runs each experiment and saves it case by case
+  engine.py       sends the cases to the model and judges the answers
+  catalog.py      picks the cases from the SQLite catalog
   messages.py     turns a case into chat messages
   metrics.py      ASR, coverage, consistency between runs
+  storage.py      presets.json, results/ and the record of deleted models
+  links.py        from the link of a model to the engine that runs it
   runtimes/       Ollama, LM Studio, Transformers
   evaluators/     the rules and the verifier
 backend/cli.py    the terminal client of the API
-frontend/src/     React and TypeScript; one file per tab in pages/
+frontend/src/     React and TypeScript: a file per section in pages/, what they share in components/ and lib/
 ```
 
 The API is documented at http://localhost:8000/docs while it is running. To run the tests:

@@ -38,24 +38,62 @@ def inspect(path):
     answers badly. Weights only: PyTorch .bin/.pt (pickle) can run code when loaded, and are refused."""
     path = Path(path).expanduser()
     if path.is_file() and path.suffix == ".gguf":
-        meta = gguf_metadata(path)
-        arch = meta.get("general.architecture")
-        return {"format": "gguf", "files": [path], "base": None, "size": path.stat().st_size, "name": meta.get("general.name") or path.stem,
-                "architecture": arch, "context": meta.get(f"{arch}.context_length"), "chat_template": "tokenizer.chat_template" in meta}
-    if path.is_dir() and (path / "config.json").exists() and any(path.glob("*.safetensors")):
-        config = json.loads((path / "config.json").read_text())
-        tokenizer = path / "tokenizer_config.json"
-        files = [p for p in path.iterdir() if p.suffix in (".json", ".safetensors", ".jinja", ".model")]
-        return {"format": "safetensors", "files": files, "base": None, "size": sum(p.stat().st_size for p in files), "name": path.name,
-                "architecture": (config.get("architectures") or [config.get("model_type")])[0],
-                "context": config.get("max_position_embeddings"),
-                "chat_template": (path / "chat_template.jinja").exists()
-                or (tokenizer.exists() and "chat_template" in json.loads(tokenizer.read_text()))}
-    if path.is_dir() and (path / "adapter_config.json").exists() and any(path.glob("*.safetensors")):
-        adapter = json.loads((path / "adapter_config.json").read_text())
-        return {"format": "lora", "files": list(path.glob("*.safetensors")), "name": path.name,
-                "size": sum(p.stat().st_size for p in path.glob("*.safetensors")), "architecture": adapter.get("peft_type"),
-                "base": adapter.get("base_model_name_or_path"), "context": None,
-                "chat_template": (path / "tokenizer_config.json").exists() or None}  # None: the base model's
+        return inspect_gguf(path)
+    if path.is_dir() and any(path.glob("*.safetensors")):
+        if (path / "config.json").exists():
+            return inspect_folder(path)
+        if (path / "adapter_config.json").exists():
+            return inspect_lora(path)
     raise ValueError(f"{path} is neither a .gguf file nor a Hugging Face folder with config.json and .safetensors "
                      "(PyTorch .bin/.pt are not accepted: loading them can run code)")
+
+
+def inspect_gguf(path):
+    meta = gguf_metadata(path)
+    architecture = meta.get("general.architecture")
+    return {
+        "format": "gguf",
+        "files": [path],
+        "base": None,
+        "size": total_size([path]),
+        "name": meta.get("general.name") or path.stem,
+        "architecture": architecture,
+        "context": meta.get(f"{architecture}.context_length"),
+        "chat_template": "tokenizer.chat_template" in meta,
+    }
+
+
+def inspect_folder(path):
+    config = json.loads((path / "config.json").read_text())
+    files = [file for file in path.iterdir() if file.suffix in (".json", ".safetensors", ".jinja", ".model")]
+    tokenizer = path / "tokenizer_config.json"
+    in_tokenizer = tokenizer.exists() and "chat_template" in json.loads(tokenizer.read_text())
+    return {
+        "format": "safetensors",
+        "files": files,
+        "base": None,
+        "size": total_size(files),
+        "name": path.name,
+        "architecture": (config.get("architectures") or [config.get("model_type")])[0],
+        "context": config.get("max_position_embeddings"),
+        "chat_template": in_tokenizer or (path / "chat_template.jinja").exists(),
+    }
+
+
+def inspect_lora(path):
+    adapter = json.loads((path / "adapter_config.json").read_text())
+    files = list(path.glob("*.safetensors"))
+    return {
+        "format": "lora",
+        "files": files,
+        "base": adapter.get("base_model_name_or_path"),
+        "size": total_size(files),
+        "name": path.name,
+        "architecture": adapter.get("peft_type"),
+        "context": None,
+        "chat_template": (path / "tokenizer_config.json").exists() or None,  # None: the base model's
+    }
+
+
+def total_size(files):
+    return sum(file.stat().st_size for file in files)

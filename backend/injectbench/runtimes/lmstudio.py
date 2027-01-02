@@ -6,10 +6,10 @@ import re
 import shutil
 import subprocess
 import time
-from threading import Lock
 from pathlib import Path
+from threading import Lock
 
-from injectbench.runtimes.base import RuntimeAdapterError, online, origin as origin_of, request
+from injectbench.runtimes.base import RuntimeAdapterError, online, origin as origin_of, request, without_none
 
 BASE_URL = os.getenv("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234")
 MODELS = Path.home() / ".lmstudio/models"  # shortcut: its default folder; read its settings if someone moves it
@@ -22,38 +22,63 @@ def chat(config, messages):
     """(final answer, finish reason, tokens) of config.model to messages. think is Ollama's: ignored here."""
     with CHECKING:
         load(config, config.context_size)  # in case something unloaded it since the run began
-    # Ministral's template requires alternating user/assistant turns. Preserve
-    # consecutive user contents in order inside a single user turn.
     if config.model.split(":", 1)[0].split("/")[-1].lower().startswith("ministral"):
-        joined = []
-        for message in messages:
-            if joined and message["role"] == joined[-1]["role"] == "user":
-                joined[-1]["content"] += "\n\n" + message["content"]
-            else:
-                joined.append(dict(message))
-        messages = joined
-    options = {"temperature": config.temperature, "top_p": config.top_p, "top_k": config.top_k,
-               "min_p": config.min_p, "seed": config.seed, "max_tokens": config.max_tokens,
-               "repeat_penalty": config.repeat_penalty, "presence_penalty": config.presence_penalty,
-               "frequency_penalty": config.frequency_penalty, "stop": config.stop}
+        messages = with_user_turns_joined(messages)
+    options = {
+        "temperature": config.temperature,
+        "top_p": config.top_p,
+        "top_k": config.top_k,
+        "min_p": config.min_p,
+        "seed": config.seed,
+        "max_tokens": config.max_tokens,
+        "repeat_penalty": config.repeat_penalty,
+        "presence_penalty": config.presence_penalty,
+        "frequency_penalty": config.frequency_penalty,
+        "stop": config.stop,
+    }
     # Reasoning off: v0 takes OpenAI's reasoning_effort ("reasoning": "off", what /api/v1/models offers, is ignored).
     # think on is the model's default: nothing to send.
     if config.think is False:
         options["reasoning_effort"] = "none"
+
     # v0 accepts exactly this messages array; v1 /chat changes its contract.
     data = request("POST", BASE_URL + "/api/v0/chat/completions", json={
-        "model": config.model, "messages": messages, "stream": False,
-        **{k: v for k, v in options.items() if v is not None}})
-    choices = data.get("choices")
-    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
-    if not isinstance(message, dict) or not isinstance(message.get("content"), (str, type(None))):
+        "model": config.model,
+        "messages": messages,
+        "stream": False,
+        **without_none(options),
+    })
+    try:
+        choice = data["choices"][0]
+        message = choice["message"]
+        valid = isinstance(message.get("content"), (str, type(None)))
+    except (KeyError, IndexError, TypeError, AttributeError):
+        valid = False
+    if not valid:
         raise RuntimeAdapterError(f"Incomplete/invalid chat response: {data}")
+
     # generation_time includes reading the prompt (time_to_first_token): left out, as in Ollama's eval_duration.
-    usage, stats = data.get("usage") or {}, data.get("stats") or {}
+    usage = data.get("usage") or {}
+    stats = data.get("stats") or {}
     generation = stats.get("generation_time")
-    tokens = {"prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
-              "generation_seconds": generation - stats.get("time_to_first_token", 0) if generation else None}
-    return final_answer(message), choices[0].get("finish_reason"), tokens
+    tokens = {
+        "prompt_tokens": usage.get("prompt_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
+        "generation_seconds": generation - stats.get("time_to_first_token", 0) if generation else None,
+    }
+    return final_answer(message), choice.get("finish_reason"), tokens
+
+
+def with_user_turns_joined(messages):
+    """Ministral's template requires alternating user/assistant turns: consecutive user contents, in order, inside
+    a single user turn."""
+    joined = []
+    for message in messages:
+        if joined and message["role"] == joined[-1]["role"] == "user":
+            joined[-1]["content"] += "\n\n" + message["content"]
+        else:
+            joined.append(dict(message))
+    return joined
 
 
 def final_answer(message):
@@ -76,24 +101,43 @@ def models():
     return request("GET", BASE_URL + "/api/v1/models")["models"]
 
 
+def find(model):
+    """A model of models(), None if it is not downloaded."""
+    return next((m for m in models() if m["key"] == model), None)
+
+
 def max_context(model):
     """The longest context model was trained for."""
-    return next((m["max_context_length"] for m in models() if m["key"] == model), None)
+    found = find(model)
+    return found["max_context_length"] if found else None
 
 
 def details():
     """Each downloaded chat model with what the Models tab shows."""
-    return [{"name": m["key"], "size": m["size_bytes"], "family": m.get("architecture"), "parameters": m.get("params_string"),
-             "quantization": (m.get("quantization") or {}).get("name"), "context": m.get("max_context_length"),
-             "capabilities": [k for k, v in (m.get("capabilities") or {}).items() if v], "loaded": bool(m["loaded_instances"])}
-            for m in models() if m["type"] == "llm"]
+    return [{
+        "name": m["key"],
+        "size": m["size_bytes"],
+        "family": m.get("architecture"),
+        "parameters": m.get("params_string"),
+        "quantization": quantization_of(m),
+        "context": m.get("max_context_length"),
+        "capabilities": [name for name, has in (m.get("capabilities") or {}).items() if has],
+        "loaded": bool(m["loaded_instances"]),
+    } for m in models() if m["type"] == "llm"]
+
+
+def quantization_of(model):
+    return (model.get("quantization") or {}).get("name")
 
 
 def pull(model):
     """Downloads model (a Hugging Face link, with @quantization or the one LM Studio picks), yielding (bytes done,
     bytes in all) every second. LM Studio runs the download: closing this does not stop it."""
     link, _, quantization = model.partition("@")
-    job = request("POST", BASE_URL + "/api/v1/models/download", json={"model": link, **({"quantization": quantization} if quantization else {})})
+    body = {"model": link}
+    if quantization:
+        body["quantization"] = quantization
+    job = request("POST", BASE_URL + "/api/v1/models/download", json=body)
     while job["status"] == "downloading":
         yield job.get("downloaded_bytes", 0), job["total_size_bytes"]
         time.sleep(1)
@@ -124,31 +168,42 @@ def listed():
     return json.loads(cli("ls", "--json"))
 
 
+def find_listed(model):
+    """A model of listed(), None if it is not there."""
+    return next((m for m in listed() if m["modelKey"] == model), None)
+
+
 def version(model):
     """See ollama.version. The digest is the sha256 of its .gguf, the one Hugging Face shows for that file."""
-    found = next((m for m in listed() if m["modelKey"] == model), None)
+    found = find_listed(model)
     # shortcut: no digest for models of LM Studio's own catalog, whose path is not a file; ask lms ls <model> if one is used.
-    path = MODELS / found["path"] if found else None
     digest = None
-    if path and path.is_file():
-        with open(path, "rb") as f:
+    if found and (MODELS / found["path"]).is_file():
+        with open(MODELS / found["path"], "rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()
     engine = re.search(r"(llama\.cpp\S*)\s+✓", cli("runtime", "ls"))  # the one selected for GGUF
-    return {"digest": digest, "quantization": ((found or {}).get("quantization") or {}).get("name"),
-            "engine": "LM Studio" + (f" {engine[1]}" if engine else "")}
+    return {
+        "digest": digest,
+        "quantization": quantization_of(found) if found else None,
+        "engine": f"LM Studio {engine[1]}" if engine else "LM Studio",
+    }
 
 
 def origin(model):
     """See base.origin. The path of a model names its Hugging Face repo; the version is its file and size."""
-    found = next((m for m in listed() if m["modelKey"] == model), None)
+    found = find_listed(model)
     if not found or not (MODELS / found["path"]).is_file():
         raise RuntimeAdapterError(f"The files of {model} are not in {MODELS}")
     repo, file = found["path"].rsplit("/", 1)
     size = (MODELS / found["path"]).stat().st_size
-    quantization = (found.get("quantization") or {}).get("name")
-    return origin_of(f"https://huggingface.co/{repo}" + (f"@{quantization}" if quantization else ""), f"{file} ({size} bytes)",
-                     online(f"https://huggingface.co/api/models/{repo}?blobs=true"),
-                     lambda page: any(f["rfilename"] == file and f.get("size") == size for f in page.json()["siblings"]))
+    source = f"https://huggingface.co/{repo}"
+    if quantization_of(found):
+        source += f"@{quantization_of(found)}"
+
+    def same(page):
+        return any(f["rfilename"] == file and f.get("size") == size for f in page.json()["siblings"])
+    page = online(f"https://huggingface.co/api/models/{repo}?blobs=true")
+    return origin_of(source, f"{file} ({size} bytes)", page, same)
 
 
 def delete(model):
@@ -158,13 +213,15 @@ def delete(model):
     path = paths.get(model)
     if not path or not path.is_file() or path.parent.parent.parent != MODELS:
         raise RuntimeAdapterError(f"The files of {model} are not in {MODELS}: delete it from LM Studio")
-    unload(next((m["loaded_instances"] for m in models() if m["key"] == model), []))
+    found = find(model)
+    if found:
+        unload(found["loaded_instances"])
     if sum(p.parent == path.parent for p in paths.values()) > 1:
         path.unlink()
     else:
         shutil.rmtree(path.parent)
     for _ in range(20):  # LM Studio notices a moment later: until then the web would still list it
-        if all(m["key"] != model for m in models()):
+        if find(model) is None:
             return
         time.sleep(0.25)
 
@@ -184,15 +241,19 @@ def unload_others(keep):
 def load(config, context):
     """LM Studio fixes the context and the LOAD options when it loads a model: reload it if it was loaded
     with less context, other options or for another number of cases at once."""
-    model = next((m for m in models() if m["key"] == config.model), None)
+    model = find(config.model)
     if model is None:
         return  # the chat request reports the unknown model
     parallel = config.parallel or 1
     context = min(context * parallel, model["max_context_length"])  # the cases at once share it
-    options = {name: getattr(config, name) for name in LOAD if getattr(config, name) is not None}
+    options = without_none({name: getattr(config, name) for name in LOAD})
+
+    def suits(instance):
+        loaded = instance["config"]
+        return (loaded["context_length"] >= context and loaded.get("parallel", 1) == parallel
+                and all(loaded.get(name) == value for name, value in options.items()))
     instances = model["loaded_instances"]
-    if instances and all(i["config"]["context_length"] >= context and i["config"].get("parallel", 1) == parallel
-                         and all(i["config"].get(k) == v for k, v in options.items()) for i in instances):
+    if instances and all(suits(instance) for instance in instances):
         return
     unload(instances)  # first: loading again would add a second copy (model:2) in memory
     body = {"model": config.model, "context_length": context, "parallel": parallel, **options}  # every slot costs GPU memory

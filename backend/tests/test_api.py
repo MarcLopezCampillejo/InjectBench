@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -39,7 +40,7 @@ class Queue(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         folder = Path(tempfile.mkdtemp())
-        api.RESULTS, api.PRESETS = folder / "results", folder / "presets.json"
+        api.RESULTS, api.PRESETS, api.DELETED = folder / "results", folder / "presets.json", folder / "deleted.json"
         api.RESULTS.mkdir()
         (api.RESULTS / "experiment-00010001-20000101-000000.json").write_text(json.dumps({"status": "running"}))
         api.run, api.load_model = fake_run, lambda req, context: None
@@ -64,6 +65,74 @@ class Queue(unittest.TestCase):
         report = json.loads((api.RESULTS / f"{api.JOBS[job['id'] - 1]['file']}.json").read_text())
         self.assertEqual([run["seed"] for run in report["runs"]], [100, 101])
         self.assertEqual(sent["seeded"][1], 101)  # what the last run was really sent with
+
+    def test_the_files_of_a_link_decide_its_engine(self):
+        link, gguf, safe = "https://huggingface.co/user/repo", ["m-Q4_K_M.gguf", "m.safetensors"], ["config.json", "m.safetensors"]
+        off = api.RuntimeAdapterError("off")
+        for text, files, ollama_is, expected in [
+                (link + "?local-app=vllm", safe, [], ("transformers", "user/repo")), ("/user/repo", safe, [], ("transformers", "user/repo")),
+                (link + "/tree/main", gguf, [], ("ollama", "hf.co/user/repo")), (link, gguf, off, ("lmstudio", link)),
+                (link + "/blob/main/m-Q4_K_M.gguf", gguf, off, ("lmstudio", link + "@Q4_K_M")), (link + ":Q8_0", gguf, off, ("lmstudio", link + "@Q8_0")),
+                (link + "/blob/main/m-Q4_K_M.gguf?x=1", gguf, [], ("ollama", "hf.co/user/repo:m-Q4_K_M.gguf")),
+                ("hf.co/user/repo:Q4_K_M", gguf, [], ("ollama", "hf.co/user/repo:Q4_K_M")), ("qwen3:4b", None, [], ("ollama", "qwen3:4b"))]:
+            with patch.object(api, "request", return_value={"siblings": [{"rfilename": f} for f in files or []]}), \
+                    patch.object(api.ollama, "models", side_effect=[ollama_is]):
+                self.assertEqual(api.engine_for(text), expected)
+        with patch.object(api, "request", return_value={"siblings": [{"rfilename": "pytorch_model.bin"}]}):
+            answer = self.client.post("/api/models/pull", json={"model": link}).text
+        self.assertIn("no .gguf or .safetensors", json.loads(answer)["error"])
+
+    def test_links_of_other_sites(self):
+        scope, files = "https://modelscope.cn/models/user/repo", {"Data": {"Files": [{"Path": "m-Q8_0.gguf"}]}}
+        page = SimpleNamespace(text='"https://huggingface.co/mlx/m-4bit" "https://huggingface.co/lms/m-GGUF"')
+        with patch.object(api, "request", return_value=files), patch.object(api, "online", return_value=page):
+            for text, expected in [
+                    ("https://ollama.com/library/qwen3:4b", ("ollama", "qwen3:4b")), ("ollama.com/library/qwen3/tags", ("ollama", "qwen3")),
+                    ("https://ollama.com/user/m:1b", ("ollama", "user/m:1b")),
+                    (scope + "/summary", ("ollama", "modelscope.cn/user/repo")), ("modelscope.cn/user/repo:Q8_0", ("ollama", "modelscope.cn/user/repo:Q8_0")),
+                    (scope + "/file/view/master/m-Q8_0.gguf?status=2", ("ollama", "modelscope.cn/user/repo:m-Q8_0.gguf")),
+                    (scope + "/file/view/master?fileName=m-Q8_0.gguf&status=2", ("ollama", "modelscope.cn/user/repo:m-Q8_0.gguf")),
+                    ("https://lmstudio.ai/models/google/m", ("lmstudio", "https://huggingface.co/lms/m-GGUF"))]:
+                self.assertEqual(api.engine_for(text), expected)
+            for text in ["https://lmstudio.ai/models/gemma-3", "https://example.com/user/repo"]:  # a family, another site
+                self.assertRaises(api.RuntimeAdapterError, api.engine_for, text)
+        with patch.object(api, "request", return_value={"Data": {"Files": [{"Path": "model.safetensors"}]}}):
+            self.assertRaises(api.RuntimeAdapterError, api.engine_for, scope)
+
+    def test_load_waits_for_the_queue(self):
+        body, loaded = {"runtime": "ollama", "model": "phi4-mini"}, []
+        with patch.object(api, "load_model", lambda req, context: loaded.append((req.model, req.runtime, req.num_gpu)) or 0.5):
+            self.assertEqual(self.client.post("/api/models/load", json=body).json(), {"on_gpu": 0.5})
+            with patch.object(api, "busy", return_value=True):
+                self.assertEqual(self.client.post("/api/models/load", json=body).status_code, 409)
+        self.assertEqual(loaded, [("phi4-mini", "ollama", None)])
+
+    def test_deleted_model_is_remembered_and_downloaded_again(self):
+        origin = {"source": "user/m@1", "version": "1", "status": "same"}
+        engine = SimpleNamespace(origin=lambda model: origin, details=lambda: [{"name": "user/m", "size": 5, "quantization": "Q4"}],
+                                 delete=lambda model: None, pull=lambda source: pulled.append(source) or iter([(1, 2)]))
+        pulled, last = [], lambda response: json.loads(response.text.splitlines()[-1])
+        with patch.dict(api.RUNTIMES, ollama=engine):
+            for version, changed in [("1", False), ("2", True)]:
+                self.client.delete("/api/models/ollama/user%2Fm")
+                kept, = self.client.get("/api/models/deleted").json()
+                self.assertEqual((kept["name"], kept["size"], kept["version"]), ("user/m", 5, "1"))
+                origin = {**origin, "version": version}  # what it is once downloaded again
+                answer = self.client.post("/api/models/restore", json={"runtime": "ollama", "model": "user/m"})
+                self.assertEqual(last(answer), {"ready": True, "changed": changed})
+                self.assertEqual(self.client.get("/api/models/deleted").json(), [])
+            self.assertEqual(pulled, ["user/m@1"] * 2)
+            self.client.delete("/api/models/ollama/user%2Fm")
+            self.client.delete("/api/models/deleted/ollama/user%2Fm")
+        self.assertEqual(self.client.get("/api/models/deleted").json(), [])
+
+    def test_pick_returns_the_path_or_null_if_cancelled(self):
+        for code, out, err, status, path in [(0, "/a b/m\n", "", 200, "/a b/m"), (1, "", "", 200, None),
+                                             (1, "", "cannot open display: ", 501, None)]:
+            with patch.object(api.subprocess, "run", return_value=SimpleNamespace(returncode=code, stdout=out, stderr=err)) as ran:
+                response = self.client.post("/api/models/pick?folder=true")
+            self.assertEqual((response.status_code, response.json().get("path")), (status, path))
+            self.assertIn("--directory", ran.call_args[0][0])
 
     def test_both_modes_share_cases_and_seed(self):
         jobs = self.client.post("/api/attack", json={**FORM, "model": "modes", "both_modes": True}).json()

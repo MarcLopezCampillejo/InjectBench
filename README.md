@@ -237,8 +237,13 @@ fijas en `pages/NewExperiment.tsx`; la de modelos es la que tienen descargada Ol
 | `GET /api/status` | `stale`: el código cambió después de arrancar la API (hay que reiniciarla) |
 | `GET /api/hardware` | GPUs NVIDIA (`nvidia-smi`), CPU, RAM y el tamaño de cada modelo descargado |
 | `GET /api/models/details` | Los modelos de cada motor con tamaño, parámetros, cuantización, contexto máximo, capacidades y si está cargado |
-| `POST /api/models/pull` | Descarga un modelo en su motor (`{runtime, model}`); NDJSON con los bytes `{done, total}` y al final `{ready}` o `{error}` |
-| `DELETE /api/models/{ollama\|transformers}/{modelo}` | Borra un modelo de Ollama, o de Transformers (de una carpeta importada solo quita el enlace). LM Studio no tiene ruta para borrar |
+| `POST /api/models/load` | Carga un modelo en memoria (`{runtime, model}`) y descarga los demás; no mientras haya experimentos en la cola |
+| `POST /api/models/pull` | Descarga un modelo (`{model}`: su enlace de Hugging Face, Ollama, ModelScope o LM Studio, o un nombre de la biblioteca de Ollama) en el motor que puede ejecutarlo. Hugging Face, según sus ficheros: GGUF en Ollama (LM Studio si está apagado), safetensors en Transformers. ModelScope: solo GGUF, en Ollama. Los de Ollama y LM Studio, cada uno en el suyo. NDJSON con el motor `{runtime}`, los bytes `{done, total}` y al final `{ready}` o `{error}` |
+| `DELETE /api/models/{motor}/{modelo}` | Borra un modelo de su motor y del disco (en Transformers, de una carpeta importada solo quita el enlace). LM Studio no sabe borrar: se eliminan sus ficheros de `~/.lmstudio/models` |
+| `POST /api/models/pick?folder=` | Abre en este PC el diálogo del sistema para elegir un `.gguf` o una carpeta (`zenity`) y devuelve su ruta (`null` si se cancela) |
+| `GET /api/models/origin/{motor}/{modelo}` | Si un modelo se podría volver a descargar: `same` (la misma versión), `other`, `gone` o `unknown` (sin conexión) |
+| `GET /api/models/deleted` · `DELETE /api/models/deleted/{motor}/{modelo}` | La ficha de cada modelo borrado desde la web (`backend/deleted_models.json`): origen y versión, no el modelo · la olvida |
+| `POST /api/models/restore` | Vuelve a descargar un modelo borrado (`{runtime, model}`), como `pull`; al final, `changed` dice si no es la misma versión |
 | `GET /api/models/inspect?path=` | Lo que tiene un `.gguf`, una carpeta de Hugging Face o un adaptador LoRA de este PC, sin cargarlo |
 | `POST /api/models/import` | Importa un GGUF a Ollama o LM Studio, o registra una carpeta de Hugging Face o un LoRA en Transformers |
 

@@ -25,6 +25,11 @@ export const casesText = (technique: unknown, cases: unknown, runs: unknown) =>
 
 export const pct = (x: number) => `${Math.round(100 * x)} %`
 export const gb = (bytes: number) => `${(bytes / 2 ** 30).toFixed(1)} GB`
+// Time left at the average speed so far: seconds spent on done, and how much is left.
+export const eta = (seconds: number, done: number, left: number) => {
+  const time = Math.round((seconds / done) * left)
+  return `ETA ${Math.floor(time / 60)}:${String(time % 60).padStart(2, '0')}`
+}
 // The part of a loaded model that did not fit in the GPU (on_gpu in the API); nothing if all of it did or unknown.
 export const onCpu = (onGpu?: number | null) => (onGpu != null && onGpu < 0.99 ? ` · ${pct(1 - onGpu)} on the CPU, slower` : '')
 export const asrText = (s: Counts) => (s.asr === null ? '— (none decided)' : `${pct(s.asr)} (${s.successes} / ${s.successes + s.failures})`)

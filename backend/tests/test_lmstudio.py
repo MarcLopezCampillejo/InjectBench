@@ -2,7 +2,10 @@
 
     cd backend && .venv/bin/python -m unittest discover tests
 """
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -34,6 +37,25 @@ class Think(unittest.TestCase):
                     patch.object(lmstudio, "request", return_value=answer) as request:
                 lmstudio.chat(SimpleNamespace(**vars(config), think=think), [{"role": "user", "content": "hi"}])
                 self.assertEqual(request.call_args.kwargs["json"].get("reasoning_effort"), sent)
+
+
+class Delete(unittest.TestCase):
+    def test_removes_only_the_files_of_the_model(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            files = {"a@q4": "user/a/a-Q4.gguf", "a@q8": "user/a/a-Q8.gguf", "b": "user/b/b.gguf", "loose": "user/loose.gguf"}
+            for path in [*files.values(), "user/b/mmproj-b.gguf"]:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).touch()
+            listed = json.dumps([{"modelKey": key, "path": path} for key, path in files.items()])
+            with patch.object(lmstudio, "MODELS", root), patch.object(lmstudio, "cli", return_value=listed), \
+                    patch.object(lmstudio, "models", return_value=[]):
+                lmstudio.delete("a@q4")  # shares its folder with a@q8
+                lmstudio.delete("b")  # alone: with its vision file
+                for model in ("loose", "unknown"):
+                    with self.assertRaises(lmstudio.RuntimeAdapterError):
+                        lmstudio.delete(model)
+            self.assertEqual(sorted(str(p.relative_to(root)) for p in root.rglob("*.gguf")), ["user/a/a-Q8.gguf", "user/loose.gguf"])
 
 
 if __name__ == "__main__":

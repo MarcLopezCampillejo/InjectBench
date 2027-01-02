@@ -106,7 +106,7 @@ function App() {
     }
   }
 
-  // A job that ended while the page was open: a toast and, if the tab is hidden, a notification of the system.
+  // A job that ended while the page was open: a toast.
   function finished(job: Job, list: Job[]) {
     refreshHistory()
     const mine = list.filter((j) => batch.current.includes(j.id))
@@ -123,7 +123,6 @@ function App() {
         : job.file ? { label: 'Open', onClick: () => open(job.file!) } : undefined,
       duration: 10000,
     })
-    if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification(`InjectBench: ${message}`)
   }
 
   async function cancelJob(job: Job) {

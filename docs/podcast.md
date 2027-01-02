@@ -563,9 +563,8 @@ el historial, el experimento abierto y los marcados para comparar.
 
 - **Consulta la cola cada segundo** (`refreshJobs`). Si hay un trabajo en marcha, pide solo las respuestas
   nuevas (`?since=`), para no descargar todo cada vez.
-- Cuando un trabajo termina, muestra un aviso con su ASR y un botón para abrirlo. Si la pestaña está
-  oculta, lanza una notificación del sistema. Si era el último de un lanzamiento con varios modelos, los
-  deja marcados para compararlos.
+- Cuando un trabajo termina, muestra un aviso con su ASR y un botón para abrirlo. Si era el último
+  de un lanzamiento con varios modelos, los deja marcados para compararlos.
 - El título de la pestaña del navegador muestra el progreso («42 % · InjectBench»), para seguirlo desde
   otra pestaña.
 

@@ -8,3 +8,5 @@ backend/models/
 backend/data/
 # Presets de cada usuario: se crean al lanzar experimentos
 backend/presets.json
+# Modelos borrados desde la web, para volver a descargarlos
+backend/deleted_models.json

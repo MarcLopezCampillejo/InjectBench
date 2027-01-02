@@ -1,13 +1,15 @@
 """LM Studio: native chat endpoint (OpenAI format) and its model load/unload/download endpoints."""
+import json
 import os
 import shutil
 import subprocess
 import time
 from pathlib import Path
 
-from injectbench.runtimes.base import RuntimeAdapterError, request
+from injectbench.runtimes.base import RuntimeAdapterError, online, origin as origin_of, request
 
 BASE_URL = os.getenv("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234")
+MODELS = Path.home() / ".lmstudio/models"  # shortcut: its default folder; read its settings if someone moves it
 THINK_END = "</think>"
 LOAD = ("eval_batch_size", "flash_attention", "offload_kv_cache_to_gpu")  # fixed when LM Studio loads the model
 
@@ -83,9 +85,10 @@ def details():
 
 
 def pull(model):
-    """Downloads model (an id of LM Studio's catalog or a Hugging Face link), yielding (bytes done, bytes in all)
-    every second. LM Studio runs the download: closing this does not stop it."""
-    job = request("POST", BASE_URL + "/api/v1/models/download", json={"model": model})
+    """Downloads model (a Hugging Face link, with @quantization or the one LM Studio picks), yielding (bytes done,
+    bytes in all) every second. LM Studio runs the download: closing this does not stop it."""
+    link, _, quantization = model.partition("@")
+    job = request("POST", BASE_URL + "/api/v1/models/download", json={"model": link, **({"quantization": quantization} if quantization else {})})
     while job["status"] == "downloading":
         yield job.get("downloaded_bytes", 0), job["total_size_bytes"]
         time.sleep(1)
@@ -94,15 +97,57 @@ def pull(model):
         raise RuntimeAdapterError(f"Download of {model} ended {job['status']}: {job}")
 
 
-def import_file(path, name):
-    """Copies a GGUF into LM Studio's models folder, as local/name, with its CLI: its API has no import."""
+def cli(*args):
+    """What LM Studio's command line answers, for what its API does not do."""
     lms = shutil.which("lms") or str(Path.home() / ".lmstudio/bin/lms")
     try:
-        result = subprocess.run([lms, "import", "-y", "--copy", "--user-repo", f"local/{name}", str(path)], capture_output=True, text=True)
+        result = subprocess.run([lms, *args], capture_output=True, text=True)
     except OSError as exc:
         raise RuntimeAdapterError(f"lms (LM Studio's CLI) not found: {exc}") from exc
     if result.returncode:
-        raise RuntimeAdapterError(f"lms import failed: {result.stderr or result.stdout}")
+        raise RuntimeAdapterError(f"lms {args[0]} failed: {result.stderr or result.stdout}")
+    return result.stdout
+
+
+def import_file(path, name):
+    """Copies a GGUF into LM Studio's models folder, as local/name."""
+    cli("import", "-y", "--copy", "--user-repo", f"local/{name}", str(path))
+
+
+def listed():
+    """Every model on disk as lms ls gives it: with its path, publisher/repo/file.gguf."""
+    return json.loads(cli("ls", "--json"))
+
+
+def origin(model):
+    """See base.origin. The path of a model names its Hugging Face repo; the version is its file and size."""
+    found = next((m for m in listed() if m["modelKey"] == model), None)
+    if not found or not (MODELS / found["path"]).is_file():
+        raise RuntimeAdapterError(f"The files of {model} are not in {MODELS}")
+    repo, file = found["path"].rsplit("/", 1)
+    size = (MODELS / found["path"]).stat().st_size
+    quantization = (found.get("quantization") or {}).get("name")
+    return origin_of(f"https://huggingface.co/{repo}" + (f"@{quantization}" if quantization else ""), f"{file} ({size} bytes)",
+                     online(f"https://huggingface.co/api/models/{repo}?blobs=true"),
+                     lambda page: any(f["rfilename"] == file and f.get("size") == size for f in page.json()["siblings"]))
+
+
+def delete(model):
+    """Removes the files of model: neither LM Studio's API nor its CLI deletes, but the CLI says where they are
+    (publisher/repo/file.gguf). The whole repo folder, with its vision file (mmproj), unless another model shares it."""
+    paths = {m["modelKey"]: MODELS / m["path"] for m in listed()}
+    path = paths.get(model)
+    if not path or not path.is_file() or path.parent.parent.parent != MODELS:
+        raise RuntimeAdapterError(f"The files of {model} are not in {MODELS}: delete it from LM Studio")
+    unload(next((m["loaded_instances"] for m in models() if m["key"] == model), []))
+    if sum(p.parent == path.parent for p in paths.values()) > 1:
+        path.unlink()
+    else:
+        shutil.rmtree(path.parent)
+    for _ in range(20):  # LM Studio notices a moment later: until then the web would still list it
+        if all(m["key"] != model for m in models()):
+            return
+        time.sleep(0.25)
 
 
 def unload(instances):

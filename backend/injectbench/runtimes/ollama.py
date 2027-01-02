@@ -5,7 +5,7 @@ import os
 
 import requests
 
-from injectbench.runtimes.base import RuntimeAdapterError, request
+from injectbench.runtimes.base import RuntimeAdapterError, online, origin as origin_of, request
 
 BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 KEEP_ALIVE = "30m"  # Ollama unloads an idle model after 5 min by default: keep it between runs
@@ -73,7 +73,7 @@ def details():
 
 
 def pull(model):
-    """Downloads model (its library name or hf.co/user/repo:quant), yielding (bytes done, bytes in all) of all its
+    """Downloads model (its library name or host/user/repo:quant, as hf.co), yielding (bytes done, bytes in all) of all its
     layers as they arrive. Errors come inside the stream, with HTTP 200. Closing it stops the download; pulling
     again resumes it."""
     layers = {}
@@ -88,6 +88,20 @@ def pull(model):
                     yield sum(done for done, _ in layers.values()), sum(total for _, total in layers.values())
     except requests.RequestException as exc:
         raise RuntimeAdapterError(f"Download of {model} failed: {exc}") from exc
+
+
+def origin(model):
+    """See base.origin. The digest of a model is the sha256 of its manifest, in the library, Hugging Face and ModelScope."""
+    digest = next((m["digest"] for m in request("GET", BASE_URL + "/api/tags")["models"] if m["name"].removesuffix(":latest") == model), None)
+    if digest is None:
+        raise RuntimeAdapterError(f"Ollama has no model {model}")
+    name, _, tag = model.partition(":")
+    host, name = name.split("/", 1) if name.count("/") == 2 else \
+        ("registry.ollama.ai", name if "/" in name else f"library/{name}")
+    page = online(f"https://{host}/v2/{name}/manifests/{tag or 'latest'}",
+                  # ModelScope gives Ollama another manifest than to the rest; Ollama's library rejects this agent
+                  headers={"User-Agent": "ollama/"} if host.startswith("modelscope.") else {})
+    return origin_of(model, digest, page, lambda page: hashlib.sha256(page.content).hexdigest() == digest)
 
 
 def create(name, path):

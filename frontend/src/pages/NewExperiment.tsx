@@ -301,9 +301,10 @@ export function NewExperiment({ start, pick, hardware, modelsVersion, presets, o
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
+    // noValidate: the limits of the fields are told here, not in the browser's bubble.
+    const invalid = e.currentTarget.querySelector<HTMLInputElement>('input:invalid')
+    if (invalid) return toast.error(`${invalid.labels?.[0]?.textContent ?? invalid.name}: ${invalid.validationMessage}`)
     cancelWarmup() // Run loads the model itself
-    // Asked on a click: browsers refuse it otherwise. Used to say when an experiment ends with the tab hidden.
-    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()
     setSending(true)
     try {
       const response = await fetch('/api/attack', send({ ...formData(e.currentTarget), also: others, experiment_name: experimentTitle }))
@@ -318,7 +319,7 @@ export function NewExperiment({ start, pick, hardware, modelsVersion, presets, o
   }
 
   return (
-      <form ref={form} onSubmit={handleSubmit} onChange={scheduleWarmup} className="space-y-6">
+      <form ref={form} noValidate onSubmit={handleSubmit} onChange={scheduleWarmup} className="space-y-6">
         <Card>
           <CardHeader>
             <CardTitle>Model</CardTitle>

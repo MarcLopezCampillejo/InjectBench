@@ -8,11 +8,12 @@ import shutil
 import time
 from pathlib import Path
 
-from injectbench.runtimes.base import RuntimeAdapterError
+from injectbench.runtimes.base import RuntimeAdapterError, online, origin as origin_of
 from injectbench.runtimes.lmstudio import final_answer
 
 DIR = Path(__file__).resolve().parents[2] / "models/transformers"  # one entry per model: a link to the user's folder, or a download
 WEIGHTS = ["*.json", "*.safetensors", "*.jinja", "*.model", "*.txt"]  # never pickles (.bin, .pt) nor code (.py)
+SOURCE = ".source"  # in a downloaded model: user/repo@commit it came from
 LOADED = {}  # model name: (model, tokenizer, 4-bit), at most one
 
 
@@ -119,18 +120,39 @@ def register(path, name):
 
 
 def pull(model):
-    """Downloads a Hugging Face repo (user/repo) into DIR: weights, tokenizer and template only. No progress to
+    """Downloads a Hugging Face repo (user/repo, or user/repo@commit) into DIR: weights, tokenizer and template only. No progress to
     report: it yields nothing until done. Gated repos need HF_TOKEN set for an account that accepted the license."""
     try:
-        from huggingface_hub import snapshot_download
-        snapshot_download(model, local_dir=DIR / model.split("/")[-1], allow_patterns=WEIGHTS)
+        from huggingface_hub import model_info, snapshot_download
+        repo, _, commit = model.partition("@")
+        commit = commit or model_info(repo).sha
+        path = DIR / repo.split("/")[-1]
+        source = path / SOURCE
+        if path.is_symlink() or path.exists() and not (source.exists() and source.read_text().startswith(repo + "@")):
+            raise FileExistsError(f"{path.name} is already the name of another model: delete that one first")
+        path.mkdir(parents=True, exist_ok=True)
+        source.write_text(f"{repo}@{commit}")  # before the files: a download cut short can go on
+        snapshot_download(repo, revision=commit, local_dir=path, allow_patterns=WEIGHTS)
     except Exception as exc:
         raise RuntimeAdapterError(f"Download of {model} failed: {type(exc).__name__}: {exc}") from exc
     yield from ()
 
 
+def origin(model):
+    """See base.origin. A commit never changes: if it is online, it is the same version. A folder of the user's has
+    no source; its version is where it is, as deleting only removes the link."""
+    path = DIR / model
+    if path.is_symlink() or not (path / SOURCE).exists():
+        return origin_of(None, str(path.resolve()) if path.is_symlink() else None, False, None)
+    source = (path / SOURCE).read_text()
+    repo, commit = source.split("@")
+    return origin_of(source, commit, online(f"https://huggingface.co/api/models/{repo}/revision/{commit}"), lambda page: True)
+
+
 def delete(model):
     """Removes the link to a registered folder (the user's files stay) or a downloaded model."""
+    if model not in models():  # also "..": it would empty the folder above
+        raise RuntimeAdapterError(f"Transformers has no model {model}")
     if model in LOADED:
         unload_others(None)
     path = DIR / model

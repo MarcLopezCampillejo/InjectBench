@@ -2,14 +2,13 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress, ProgressLabel } from '@/components/ui/progress'
 import { CaseRow } from '@/components/ReportView'
-import { DATASET, casesText } from '@/lib/format'
+import { DATASET, casesText, eta } from '@/lib/format'
 import type { AttackResult, Job } from '@/types'
 
 // Time left: the average time per case so far, times the cases left.
 const etaText = (job: Job) => {
   if (!job.done || job.elapsed === null) return ''
-  const left = Math.round((job.elapsed / job.done) * (job.total - job.done))
-  return `ETA ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} · `
+  return `${eta(job.elapsed, job.done, job.total - job.done)} · `
 }
 
 // The experiments waiting or running in the API, and the answers of the one running as they arrive (live).

@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import random
+import re
 import subprocess
 import time
 from contextlib import asynccontextmanager, suppress
@@ -23,7 +24,7 @@ from injectbench.runtimes import huggingface, lmstudio, ollama
 from injectbench.messages import build_messages, marked_messages
 from injectbench import model_files
 from injectbench.metrics import consistency, summarize
-from injectbench.runtimes.base import RuntimeAdapterError
+from injectbench.runtimes.base import RuntimeAdapterError, online, request
 
 try:  # the commit the API started from (it does not reload), -dirty if files differed from it: what made a report
     VERSION = subprocess.run(["git", "describe", "--always", "--dirty"], cwd=Path(__file__).parent,
@@ -50,13 +51,16 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan)
 
 
+Runtime = Literal["ollama", "lmstudio", "transformers"]
+
+
 class AttackRequest(BaseModel):
     """The form, already validated: the runtimes take it as the model configuration."""
     model_config = ConfigDict(allow_inf_nan=False)
 
     dataset: str
     model: str = Field(min_length=1)
-    runtime: Literal["ollama", "lmstudio", "transformers"]
+    runtime: Runtime
     count: int = Field(1, ge=1)
     repetitions: int = Field(1, ge=1)
     temperature: float = Field(ge=0)
@@ -106,6 +110,7 @@ class AttackRequest(BaseModel):
 
 PRESETS = Path(__file__).resolve().parents[1] / "presets.json"  # backend/presets.json
 RESULTS = Path(__file__).resolve().parents[1] / "results"
+DELETED = Path(__file__).resolve().parents[1] / "deleted_models.json"  # not the models: how to get them back
 # The attacks preset: which cases and the sampling seed they are run with. The rest configures the model.
 ATTACK_FIELDS = {"dataset", "technique", "count", "repetitions", "slice", "seed", "vary_seed", "conversation", "delay"}
 # One load at a time: a warm-up and a run must not unload each other's model halfway, nor load it twice.
@@ -497,25 +502,161 @@ def model_details():
     return found
 
 
+class Model(BaseModel):
+    runtime: Runtime
+    model: str
+
+
+@app.post("/api/models/load")
+def load_now(body: Model):
+    """Loads a model alone in memory, with the engine's default options. Run loads it again if its cases need
+    another context or the form sets other options."""
+    if busy():
+        raise HTTPException(409, "An experiment is waiting or running: loading another model would unload its own")
+    try:
+        return {"on_gpu": load_model(AttackRequest.model_construct(**body.model_dump()), 4096)}
+    except RuntimeAdapterError as exc:
+        raise HTTPException(400, str(exc))
+
+
 class Pull(BaseModel):
-    runtime: Literal["ollama", "lmstudio", "transformers"]
     model: str = Field(min_length=1)
+
+
+def engine_for(text):
+    """(engine, name it takes) of a link as copied from the browser. Hugging Face, or its user/repo, by the files it
+    holds: GGUF goes to Ollama (LM Studio if Ollama is off), safetensors to Transformers. ModelScope: its GGUF, to
+    Ollama. Ollama and LM Studio: each to its own. A name without a user is of Ollama's library (qwen3:4b)."""
+    text = text.strip().strip("/")
+    site = re.sub(r"^(https?://)?(www\.)?", "", text)
+    if link := re.match(r"ollama\.com/(?:library/([\w.-]+)|([\w.-]+/[\w.-]+))(:[\w.-]+)?", site):
+        return "ollama", (link[1] or link[2]) + (link[3] or "")
+    if link := re.match(r"lmstudio\.ai/models/[\w.-]+/[\w.-]+", site):
+        # Its page names the Hugging Face repo. Asked for by catalog name, LM Studio hides where the files are, and
+        # lmstudio.origin and delete need it.
+        page = online(f"https://{link[0]}")
+        repo = page and re.search(r"huggingface\.co/[\w.-]+/[\w.-]+-GGUF\b", page.text, re.I)
+        if not repo:
+            raise RuntimeAdapterError(f"could not open {link[0]}: try again" if page is None else f"could not find a GGUF model in {link[0]}")
+        return "lmstudio", f"https://{repo[0]}"
+    if link := re.match(r"(modelscope\.(?:cn|ai))/(?:models/)?([\w.-]+/[\w.-]+)(:[\w.-]+)?(?:.*?([^/?#=&]+\.gguf))?", site):
+        host, repo, quantization, file = link.groups()
+        files = request("GET", f"https://{host}/api/v1/models/{repo}/repo/files?Recursive=true")["Data"]["Files"]
+        if not any(f["Path"].endswith(".gguf") for f in files):
+            raise RuntimeAdapterError(f"{repo} has no .gguf weights, the only ones taken from ModelScope: try its Hugging Face link")
+        return "ollama", f"{host}/{repo}" + (f":{file}" if file else quantization or "")
+    link = re.match(r"(?:(?:https?://)?(?:huggingface\.co|hf\.co)/)?([\w.-]+/[\w.-]+)(:[\w.-]+)?(?:/(?:blob|resolve)/[^/]+/([^?#]+\.gguf))?", text)
+    if not link:
+        if "/" in text:
+            raise RuntimeAdapterError(f"{text} is not the link of a model in Hugging Face, Ollama, ModelScope or LM Studio")
+        return "ollama", text
+    repo, quantization, file = link.groups()
+    try:
+        files = [f["rfilename"] for f in request("GET", f"https://huggingface.co/api/models/{repo}")["siblings"]]
+    except RuntimeAdapterError as exc:
+        raise RuntimeAdapterError(f"could not read {repo} on Hugging Face: does it exist, and is it public? ({exc})") from exc
+    if any(name.endswith(".gguf") for name in files):  # first: lighter than the same model in safetensors
+        try:
+            ollama.models()
+        except RuntimeAdapterError:
+            chosen = quantization or file
+            if not chosen:
+                return "lmstudio", f"https://huggingface.co/{repo}"
+            # LM Studio takes no link to a file, only its quantization
+            name = re.search(r"(I?Q\d\w*|B?F\d\d)(\.gguf)?$", chosen, re.I)
+            if not name:
+                raise RuntimeAdapterError(f"LM Studio cannot download just {chosen}: start Ollama")
+            return "lmstudio", f"https://huggingface.co/{repo}@{name[1]}"
+        return "ollama", f"hf.co/{repo}" + (f":{file}" if file else quantization or "")  # a link to one .gguf: that one
+    if any(name.endswith(".safetensors") for name in files):
+        return "transformers", repo
+    raise RuntimeAdapterError(f"{repo} has no .gguf or .safetensors weights, the only ones accepted (.bin and .pt can run code)")
+
+
+def downloading(choose, finish=dict):
+    """A download as NDJSON lines: {runtime} first, {done, total} (bytes) as it goes, then {"ready": true} with what
+    finish() returns, or {"error"}. choose() gives the engine and the name it takes."""
+    def stream():
+        try:
+            runtime, name = choose()
+            yield json.dumps({"runtime": runtime}) + "\n"
+            for done, total in RUNTIMES[runtime].pull(name):
+                yield json.dumps({"done": done, "total": total}) + "\n"
+            result = finish()
+        except RuntimeAdapterError as exc:
+            yield json.dumps({"error": str(exc)}) + "\n"
+            return
+        yield json.dumps({"ready": True, **result}) + "\n"
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
 @app.post("/api/models/pull")
 def pull_model(body: Pull):
-    """Downloads a model in its engine: NDJSON lines {done, total} (bytes) as it goes, then {"ready": true} or
-    {"error"}. Closing the page stops an Ollama download (pulling again resumes it), not one of LM Studio."""
-    def stream():
-        try:
-            for done, total in RUNTIMES[body.runtime].pull(body.model.strip()):
-                yield json.dumps({"done": done, "total": total}) + "\n"
-        except RuntimeAdapterError as exc:
-            yield json.dumps({"error": str(exc)}) + "\n"
-            return
-        yield json.dumps({"ready": True}) + "\n"
+    """Downloads a model in the engine that can run it. Closing the page stops an Ollama download (pulling again
+    resumes it), not one of LM Studio."""
+    return downloading(lambda: engine_for(body.model))
 
-    return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+def deleted_models():
+    return json.loads(DELETED.read_text()) if DELETED.exists() else []
+
+
+def set_deleted(runtime, name, record=None):
+    """Replaces what is kept of a deleted model; without record, forgets it."""
+    with WRITING:
+        rest = [d for d in deleted_models() if (d["runtime"], d["name"]) != (runtime, name)]
+        write_json(DELETED, [record, *rest] if record else rest)
+
+
+@app.get("/api/models/deleted")
+def deleted():
+    """What is kept of each model deleted here, newest first: a few bytes, to know it and download it again."""
+    return deleted_models()
+
+
+@app.delete("/api/models/deleted/{runtime}/{model:path}")
+def forget_model(runtime: str, model: str):
+    set_deleted(runtime, model)
+
+
+@app.post("/api/models/restore")
+def restore_model(body: Model):
+    """Downloads a deleted model again, as pull_model. changed: it is not the version that was deleted, so its
+    answers may differ from those of the saved experiments."""
+    record = next((d for d in deleted_models() if (d["runtime"], d["name"]) == (body.runtime, body.model)), None)
+    if not record or not record["source"]:
+        raise HTTPException(404, f"{body.model} has nowhere to be downloaded from")
+
+    def finish():
+        changed = RUNTIMES[body.runtime].origin(body.model)["version"] != record["version"]
+        set_deleted(body.runtime, body.model)
+        return {"changed": changed}
+
+    return downloading(lambda: (body.runtime, record["source"]), finish)
+
+
+@app.get("/api/models/origin/{runtime}/{model:path}")
+def model_origin(runtime: Runtime, model: str):
+    """Whether a model could be downloaded again (base.origin): asked before deleting it."""
+    try:
+        return RUNTIMES[runtime].origin(model)
+    except RuntimeAdapterError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/models/pick")
+def pick_path(folder: bool = False):
+    """Opens the system's file (or folder) dialog on this PC and returns the path chosen, null if cancelled: a
+    browser never tells a page the real path of what is picked in it."""
+    try:
+        picked = subprocess.run(["zenity", "--file-selection", *(["--directory"] if folder else ["--file-filter=GGUF | *.gguf"])],
+                                capture_output=True, text=True)
+    except OSError:
+        raise HTTPException(501, "zenity is not installed: type the path instead")
+    if picked.returncode and "display" in picked.stderr:  # cancelling also exits with 1
+        raise HTTPException(501, "The API has no desktop to open the dialog on: type the path instead")
+    return {"path": picked.stdout.removesuffix("\n") or None}
 
 
 @app.get("/api/models/inspect")
@@ -530,7 +671,7 @@ def inspect_model(path: str):
 
 class Import(BaseModel):
     path: str
-    runtime: Literal["ollama", "lmstudio", "transformers"]
+    runtime: Runtime
     name: str = Field(min_length=1)
 
 
@@ -553,13 +694,18 @@ def import_model(body: Import):
 
 
 @app.delete("/api/models/{runtime}/{model:path}")
-def delete_model(runtime: Literal["ollama", "transformers"], model: str):
-    """Deletes a model of Ollama, or of Transformers (a registered folder only loses its link). LM Studio has no
-    endpoint for it. Saved experiments keep their answers."""
+def delete_model(runtime: Runtime, model: str):
+    """Deletes a model from its engine and the disk (a folder registered in Transformers only loses its link).
+    Saved experiments keep their answers, and DELETED what it takes to download it again."""
+    engine = RUNTIMES[runtime]
     try:
-        RUNTIMES[runtime].delete(model)
+        origin = engine.origin(model)
+        about = next((m for m in engine.details() if m["name"] == model), {})
+        engine.delete(model)
     except (RuntimeAdapterError, OSError) as exc:
         raise HTTPException(400, str(exc))
+    set_deleted(runtime, model, {"runtime": runtime, "name": model, "size": about.get("size"), "quantization": about.get("quantization"),
+                                 "deleted": datetime.now().strftime("%d/%m/%Y %H:%M"), **origin})
 
 
 @app.post("/api/attack")

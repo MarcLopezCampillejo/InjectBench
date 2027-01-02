@@ -1,6 +1,21 @@
 # Propuesta: aprovechar un ordenador más potente
 
-Sin implementar; diseño del 26/12/2026 para discutir.
+Diseño del 26/12/2026. **El paso 1 está hecho (2/1/2027)**: *Parallel cases*, en *Run*; cómo se usa, en el
+[README](../README.md#going-faster). El paso 2 también, como botón opcional:
+*Calibrate* mide con 1, 2, 4… y se queda con el último que mejora al menos un 10 %.
+
+Medido en la GPU de 4 GB (una sola vez, orientativo), en tokens por segundo:
+
+| Motor y modelo | 1 caso | 2 | 4 |
+|---|---|---|---|
+| LM Studio, granite-4.1-3b | 53 | 85 | 122 |
+| Ollama, phi4-mini (`OLLAMA_NUM_PARALLEL=4`) | 45 (64 con el máximo en 1) | 73 | 103 |
+
+Ollama reserva memoria para su máximo aunque no se use: con 8, parte del modelo sale de la GPU y enviar 4 baja a 71.
+Entre 1 y 4 casos a la vez cambiaron de 3 a 5 de 16 respuestas, según la prueba, y como mucho un veredicto.
+
+**Antes del estudio:** unos 100 casos con la misma semilla, dos veces con 1 y una con 4. Si con 4 cambian más o menos
+los mismos veredictos que entre las dos de 1, usar 4 en todos los modelos; si no, 1.
 
 **Diagnóstico.** InjectBench no tiene que detectar el hardware: Ollama y LM Studio ya miran la memoria libre al
 cargar un modelo y deciden cuántas capas van a la GPU, en NVIDIA, AMD o Apple. De lo que está pensado para la

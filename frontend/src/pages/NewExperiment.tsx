@@ -38,7 +38,7 @@ const switchOptions = [
   { label: 'No', value: 'false' },
 ]
 
-const BASIC = ['temperature', 'max_tokens'] // always in sight; the rest under Advanced
+const BASIC = ['temperature', 'max_tokens', 'parallel'] // always in sight; the rest under Advanced
 
 const modes = [
   { label: 'A new one per case', value: 'separate' },
@@ -191,6 +191,7 @@ export function NewExperiment({ start, pick, hardware, modelsVersion, presets, o
   const [installed, setInstalled] = useState<Installed>({ ollama: [], lmstudio: [], transformers: [] })
   const [also, setAlso] = useState<string[]>([]) // more models for the same cases: one experiment each
   const [experimentTitle, setExperimentTitle] = useState('') // sent with Run; empty keeps the name it had
+  const [measuring, setMeasuring] = useState(0) // cases at once being tried by Calibrate; 0: not measuring
   const [loads, setLoads] = useState(0) // each Reset remounts both cards even if their preset did not change
   // separate: a new chat per case; one: one conversation; both: one experiment each, to compare them.
   const [mode, setMode] = useState(modeOf(presets.attacks[start.attacks]))
@@ -253,7 +254,14 @@ export function NewExperiment({ start, pick, hardware, modelsVersion, presets, o
   const others = also.filter((m) => m !== model) // ticked before it became the model of the form
   const paramField = ([name, label, props]: (typeof params)[number]) => (
     <Field key={name} id={name} label={label}>
-      <Input id={name} name={name} type="number" {...props} defaultValue={initial(name, props.defaultValue)} />
+      <div className="flex gap-2">
+        <Input id={name} name={name} type="number" {...props} defaultValue={initial(name, props.defaultValue)} />
+        {name === 'parallel' && runtime !== 'transformers' && (
+          <Button type="button" variant="outline" disabled={!!measuring || queued > 0} onClick={calibrate}>
+            {measuring ? `Trying ${measuring}…` : 'Calibrate'}
+          </Button>
+        )}
+      </div>
     </Field>
   )
 
@@ -292,6 +300,31 @@ export function NewExperiment({ start, pick, hardware, modelsVersion, presets, o
       }
     }, 1000)
   }
+  // Measures how many cases at once suit this model here, and writes it in the field.
+  async function calibrate() {
+    cancelWarmup()
+    setMeasuring(1)
+    const steps: string[] = []
+    try {
+      const response = await fetch('/api/calibrate', send(formData(form.current!)))
+      if (!response.ok) return toast.error(`Not calibrated: ${await apiError(response)}`)
+      await readLines(response, (message) => {
+        if (message.trying) setMeasuring(message.trying)
+        else if (message.parallel) steps.push(`${message.parallel}:\u00a0${message.speed}\u00a0tokens/s`) // no line break inside a step
+        else if (message.error) toast.error(`Not calibrated: ${message.error}`)
+        else {
+          toast.success(`${model}: ${message.best} parallel cases`, { description: steps.join(' · '), duration: 10000 })
+          const fields = form.current!.elements
+          // Not if another model was chosen meanwhile: the number is of the one measured.
+          if (new FormData(form.current!).get('model') === model) (fields.namedItem('parallel') as HTMLInputElement).value = message.best
+        }
+      })
+    } finally {
+      setMeasuring(0)
+      scheduleWarmup()
+    }
+  }
+
   // Changes that fire no input event (the selects, a card remounted for a preset), and the queue emptying: the
   // model of the form can be loaded now. After the commit: the form already has the new fields.
   useEffect(() => {

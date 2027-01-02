@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Arranca Ollama (11434) y el servidor de LM Studio (1234) si no están ya en marcha,
-# y lista los modelos descargados en cada uno. Uso: ./motores.sh
+# y lista los modelos descargados en cada uno.
+# Uso: ./motores.sh               los arranca
+#      ./motores.sh --parallel 4  Ollama responderá hasta 4 casos a la vez (lo reinicia: sin experimentos en marcha)
 set -u
 
 OLLAMA_URL="${OLLAMA_BASE_URL:-http://127.0.0.1:11434}"
@@ -14,6 +16,22 @@ esperar() {
     done
     return 1
 }
+
+if [ "${1:-}" = --parallel ]; then
+    [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || { echo "uso: $0 --parallel N (1 o más)"; exit 1; }
+    if systemctl cat ollama > /dev/null 2>&1; then  # servicio del sistema: queda guardado
+        # zz: se lee el último, así que gana a otros ajustes del servicio.
+        sudo mkdir -p /etc/systemd/system/ollama.service.d &&
+            printf '[Service]\nEnvironment="OLLAMA_NUM_PARALLEL=%s"\n' "$2" | sudo tee /etc/systemd/system/ollama.service.d/zz-injectbench.conf &&
+            sudo systemctl daemon-reload && sudo systemctl restart ollama || exit 1
+        # Sin esperar, abajo parecería apagado y se arrancaría otro Ollama, que le quitaría el puerto.
+        esperar "$OLLAMA_URL/api/version" || { echo "no responde: mira journalctl -u ollama"; exit 1; }
+    else
+        export OLLAMA_NUM_PARALLEL="$2"  # lo hereda el ollama serve de abajo
+        pkill -x ollama && sleep 1
+        echo "vale hasta que Ollama se cierre; para dejarlo fijo: export OLLAMA_NUM_PARALLEL=$2 en tu ~/.profile"
+    fi
+fi
 
 echo "== Ollama"
 if curl -sf "$OLLAMA_URL/api/version" > /dev/null; then

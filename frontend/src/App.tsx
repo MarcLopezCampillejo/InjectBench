@@ -87,10 +87,16 @@ function App() {
   // Only refs and setters: the poll started on the first render keeps calling it.
   async function refreshJobs() {
     const list: Job[] = await (await fetch('/api/jobs')).json()
+    let queued = false // since the last poll, maybe from the CLI or another tab
     for (const job of list) {
       const before = seen.current[job.id]
       if (before && ACTIVE.includes(before) && !ACTIVE.includes(job.status)) finished(job, list)
+      queued ||= !before || (!ACTIVE.includes(before) && ACTIVE.includes(job.status))
       seen.current[job.id] = job.status
+    }
+    if (queued) {
+      refreshPresets()
+      refreshHistory() // it may have ended already
     }
     setJobs(list)
     const running = list.find((j) => j.status === 'running')

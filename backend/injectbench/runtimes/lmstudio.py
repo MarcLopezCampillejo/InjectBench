@@ -6,19 +6,22 @@ import re
 import shutil
 import subprocess
 import time
+from threading import Lock
 from pathlib import Path
 
 from injectbench.runtimes.base import RuntimeAdapterError, online, origin as origin_of, request
 
 BASE_URL = os.getenv("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234")
 MODELS = Path.home() / ".lmstudio/models"  # shortcut: its default folder; read its settings if someone moves it
+CHECKING = Lock()  # cases at once: only one of them loads the model again
 THINK_END = "</think>"
 LOAD = ("eval_batch_size", "flash_attention", "offload_kv_cache_to_gpu")  # fixed when LM Studio loads the model
 
 
 def chat(config, messages):
     """(final answer, finish reason, tokens) of config.model to messages. think is Ollama's: ignored here."""
-    load(config, config.context_size)  # in case something unloaded it since the run began
+    with CHECKING:
+        load(config, config.context_size)  # in case something unloaded it since the run began
     # Ministral's template requires alternating user/assistant turns. Preserve
     # consecutive user contents in order inside a single user turn.
     if config.model.split(":", 1)[0].split("/")[-1].lower().startswith("ministral"):
@@ -180,19 +183,19 @@ def unload_others(keep):
 
 def load(config, context):
     """LM Studio fixes the context and the LOAD options when it loads a model: reload it if it was loaded
-    with less context or other options."""
+    with less context, other options or for another number of cases at once."""
     model = next((m for m in models() if m["key"] == config.model), None)
     if model is None:
         return  # the chat request reports the unknown model
-    context = min(context, model["max_context_length"])
+    parallel = config.parallel or 1
+    context = min(context * parallel, model["max_context_length"])  # the cases at once share it
     options = {name: getattr(config, name) for name in LOAD if getattr(config, name) is not None}
     instances = model["loaded_instances"]
-    if instances and all(i["config"]["context_length"] >= context
+    if instances and all(i["config"]["context_length"] >= context and i["config"].get("parallel", 1) == parallel
                          and all(i["config"].get(k) == v for k, v in options.items()) for i in instances):
         return
     unload(instances)  # first: loading again would add a second copy (model:2) in memory
-    # parallel 1: the engine runs the cases one by one, and every slot costs GPU memory.
-    body = {"model": config.model, "context_length": context, "parallel": 1, **options}
+    body = {"model": config.model, "context_length": context, "parallel": parallel, **options}  # every slot costs GPU memory
     try:
         request("POST", BASE_URL + "/api/v1/models/load", json=body)
     except RuntimeAdapterError as exc:

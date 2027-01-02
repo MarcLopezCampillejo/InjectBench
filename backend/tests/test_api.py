@@ -2,6 +2,7 @@
 
     cd backend && .venv/bin/python -m unittest discover tests
 """
+import asyncio
 import csv
 import io
 import json
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
 
 from fastapi.testclient import TestClient
 
@@ -270,13 +272,73 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class Parallel(unittest.TestCase):
+    def test_cases_at_once_keep_their_order_and_stop_when_cancelled(self):
+        cases = engine.load_cases(engine.pick_ids("open_prompt_injection", 12, 0))
+        now, most, asked, lock = 0, 0, [], Lock()
+
+        def chat(config, messages):
+            nonlocal now, most
+            with lock:
+                now, most = now + 1, max(most, now + 1)
+                asked.append(messages)
+                n = len(asked)
+            time.sleep(0.05 if n % 3 == 1 else 0.01)  # the first of each batch ends last
+            with lock:
+                now -= 1
+            if messages == engine.build_messages(cases[2]):
+                raise api.RuntimeAdapterError("down")
+            return messages[-1]["content"], "stop", {}
+        config = api.AttackRequest.model_construct(runtime="ollama", model="m", parallel=3, max_tokens=16)
+        with patch.dict(engine.RUNTIMES, ollama=SimpleNamespace(chat=chat)):
+            rows = list(engine.run(cases, config))
+            self.assertEqual([r["case_id"] for r in rows], [tc.metadata["case_id"] for tc in cases])
+            self.assertEqual([r["response"] for r in rows], [r["messages"][-1]["content"] if i != 2 else None for i, r in enumerate(rows)])
+            self.assertEqual((rows[2]["error"], most), ("down", 3))
+            asked.clear()
+            cut = engine.run(cases, config)
+            next(cut)
+            cut.close()
+            self.assertLess(len(asked), len(cases))
+
+    def test_calibrate_stops_when_it_is_not_faster_or_does_not_fit(self):
+        client = TestClient(api.app)
+        engine_ = SimpleNamespace(unload_others=lambda keep: None, load=lambda config, context: None, max_context=lambda m: None)
+
+        def measured(speeds):
+            def speed(cases, config):
+                self.assertGreaterEqual(len(cases), 2 * config.parallel)
+                if config.parallel not in speeds:
+                    raise api.RuntimeAdapterError("no memory")
+                return speeds[config.parallel]
+            with patch.object(api, "speed", speed), patch.dict(api.RUNTIMES, {name: engine_ for name in api.RUNTIMES}), patch.object(api, "busy", return_value=False):
+                return json.loads(client.post("/api/calibrate", json=FORM).text.splitlines()[-1])
+        self.assertEqual(measured({1: 50, 2: 80, 4: 120, 8: 125}), {"best": 4})
+        self.assertEqual(measured({1: 50, 2: 80}), {"best": 2})
+        self.assertEqual(measured({1: 50, 2: 40}), {"best": 1})
+        self.assertIn("no memory", measured({})["error"])
+        self.assertEqual(client.post("/api/calibrate", json={**FORM, "conversation": True}).status_code, 400)
+        with patch.object(api, "busy", side_effect=[False, True]):  # queued once it had started
+            self.assertIn("queued", client.post("/api/calibrate", json=FORM).text.splitlines()[-1])
+
+        async def page_closed_midway():
+            steps = api.calibrate(api.AttackRequest(**FORM)).body_iterator
+            await anext(steps)
+            self.assertFalse(api.LOADING.locked())  # or no experiment would ever load its model again
+        asyncio.run(page_closed_midway())
+
+    def test_one_at_a_time_where_it_must_be(self):
+        for extra, parallel in [({}, 4), ({"conversation": True}, None), ({"delay": 1}, None), ({"runtime": "transformers"}, None), ({"parallel": 1}, None)]:
+            self.assertEqual(api.AttackRequest(**{**FORM, "parallel": 4, **extra}).parallel, parallel)
+
+
 class Window(unittest.TestCase):
     def test_full_conversation_drops_its_oldest_cases(self):
         from injectbench import engine
         sent = []
         engine.RUNTIMES["fake"] = SimpleNamespace(chat=lambda config, messages: (sent.append(messages), ("x" * 300, "stop", {}))[1])
         cases = engine.load_cases(engine.pick_ids("open_prompt_injection", 6, 0))
-        config = SimpleNamespace(runtime="fake", conversation=True, delay=None, max_tokens=16, context_size=600)
+        config = SimpleNamespace(parallel=None, runtime="fake", conversation=True, delay=None, max_tokens=16, context_size=600)
         rows = list(engine.run(cases, config))
         self.assertEqual(rows[0]["history"], 0)
         self.assertLess(rows[-1]["history"], 5)  # some left the chat

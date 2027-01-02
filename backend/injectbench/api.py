@@ -17,9 +17,9 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from injectbench.engine import RUNTIMES, estimated_tokens, load_cases, pick_ids, run
+from injectbench.engine import RUNTIMES, estimated_tokens, load_cases, pick_ids, run, speed
 from injectbench.runtimes import huggingface, lmstudio, ollama
 from injectbench.messages import build_messages, marked_messages
 from injectbench import model_files
@@ -92,6 +92,7 @@ class AttackRequest(BaseModel):
     flash_attention: bool | None = None  # LM Studio only
     offload_kv_cache_to_gpu: bool | None = None  # LM Studio only
     load_in_4bit: bool | None = None  # Transformers only: bitsandbytes, a quarter of the memory
+    parallel: int | None = Field(None, ge=1)  # cases the engine answers at once; None: one. Ollama: up to its OLLAMA_NUM_PARALLEL
     technique: str = "any"
     also: list[str] = []  # more models, same parameters and cases: one experiment each
     both_modes: bool = False  # true: a new chat per case and one conversation, same cases: one experiment each
@@ -106,6 +107,20 @@ class AttackRequest(BaseModel):
     @classmethod
     def unset(cls, value):
         return None if value == "null" else value
+
+    @model_validator(mode="after")
+    def only_where_it_works(self):
+        self.parallel = parallel_of(self)
+        return self
+
+
+MOST_PARALLEL = 256  # of llama.cpp, which Ollama and LM Studio run (LLAMA_MAX_SEQ)
+
+
+def parallel_of(req):
+    """Cases at once, None for one: a conversation and a delay need them in turn, and Transformers answers one."""
+    one = req.conversation or req.delay or req.runtime == "transformers" or req.parallel == 1
+    return None if one else req.parallel
 
 
 PRESETS = Path(__file__).resolve().parents[1] / "presets.json"  # backend/presets.json
@@ -171,6 +186,54 @@ def context_for(req, case_ids):
     with suppress(RuntimeAdapterError):  # an engine that is down: run's error says so
         context = min(context, RUNTIMES[req.runtime].max_context(req.model) or context)
     return context
+
+
+@app.post("/api/calibrate")
+def calibrate(req: AttackRequest):
+    """Finds how many cases at once suit this model on this PC, by measuring: 1, 2, 4... until it is not at least 10 %
+    faster or does not fit. That works with any GPU and engine; their specifications would not tell. NDJSON: {trying}
+    and {parallel, speed} (tokens/s) per step, then {best} or {error}. Nothing is saved."""
+    if parallel_of(req.model_copy(update={"parallel": 2})) is None:
+        raise HTTPException(400, "Transformers, one conversation and a delay always go one case at a time")
+    if busy():
+        raise HTTPException(409, "An experiment is waiting or running: measuring would unload its model")
+    ids = choose_cases(req, saved_presets())
+    context = context_for(req, ids)
+    # More cases of the same kind than the form may ask for, but none that needs more context than its own.
+    more = pick_ids(req.dataset, 2 * MOST_PARALLEL, 0, None if req.technique == "any" else req.technique)
+    cases = [tc for tc in load_cases([*ids, *more]) if needed_context([tc], req.max_tokens) <= context]
+
+    def stream():
+        best, fastest, parallel = 1, 0, 1
+        while parallel <= MOST_PARALLEL:
+            yield json.dumps({"trying": parallel}) + "\n"
+            # Short answers, to be quick; the same for every step.
+            config = req.model_copy(update={"parallel": parallel, "context_size": context, "max_tokens": min(req.max_tokens, 64), "temperature": 0, "seed": 0})
+            try:
+                with LOADING:  # never across a yield: a page closed midway would keep it forever
+                    if busy():  # queued meanwhile: its model may be loaded already
+                        now = None
+                    else:
+                        for engine in RUNTIMES.values():  # also this model: what it remembers of the last step would speed this one up
+                            with suppress(RuntimeAdapterError):
+                                engine.unload_others(None)
+                        RUNTIMES[req.runtime].load(config, context)
+                        now = speed([cases[i % len(cases)] for i in range(max(8, 2 * parallel))], config)
+            except RuntimeAdapterError as exc:
+                if parallel == 1:
+                    yield json.dumps({"error": str(exc)}) + "\n"
+                    return
+                break  # it does not fit
+            if now is None:
+                yield json.dumps({"error": "an experiment was queued meanwhile"}) + "\n"
+                return
+            yield json.dumps({"parallel": parallel, "speed": round(now)}) + "\n"
+            if now <= 1.1 * fastest:
+                break
+            best, fastest, parallel = parallel, now, 2 * parallel
+        yield json.dumps({"best": best}) + "\n"
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
 @app.post("/api/warmup")
@@ -765,6 +828,7 @@ def attack(req: AttackRequest):
             if model not in runtime_of:
                 raise HTTPException(400, f"{model} is not downloaded in Ollama or LM Studio")
             one = req.model_copy(update={"model": model, "runtime": runtime_of[model], "conversation": conversation})
+            one.parallel = parallel_of(one)  # this model or mode may not take it
             model_config, attack_config = configs(one, case_ids)
             model_id, attack_id = id_for(saved["models"], model_config), id_for(saved["attacks"], attack_config)
             # shortcut: 4 digits per attacks id, up to 9999 groups; widen both here and in loadExperiment (App.tsx) past that.

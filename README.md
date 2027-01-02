@@ -10,51 +10,164 @@ writes in the chat, and indirect injection, where the instructions are hidden in
 It started as a trimmed-down version of an earlier prototype of mine, called `demo`. The documents in `docs/` are in
 Spanish.
 
-## Getting started
+You can use it from the web or from the terminal. Both do the same runs and share the results.
 
-You need Linux, Python 3.11 or newer, Node.js, and Ollama or LM Studio with at least one model.
+## Installation
+
+You need:
+
+- Linux
+- Python 3.11 or newer
+- Node.js 20.19 or newer (on version 22, 22.12 or newer). The start script uses it even if you only want the terminal.
+- [Ollama](https://ollama.com/download) or [LM Studio](https://lmstudio.ai/download), or both
+
+An NVIDIA GPU is not required, but without one the models are slow.
+
+**1. Get the code**
+
+```bash
+git clone https://github.com/MarcLopezCampillejo/InjectBench.git
+cd InjectBench
+```
+
+**2. Install the backend**
 
 ```bash
 cd backend
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-pip install -r requirements-verificador.txt    # needed if you have models/verifier/
-pip install -r requirements-transformers.txt   # optional, for safetensors models and LoRA adapters
-
-cd ../frontend
-npm install
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -r requirements-verificador.txt    # only with the verifier of step 4
+.venv/bin/pip install -r requirements-transformers.txt   # optional: safetensors models and LoRA adapters
+cd ..
 ```
 
-The case catalog (`backend/data/`, 3.3 GB) and the trained verifier (`backend/models/verifier/`, 50 MB) are not in this
-repository. They are too big, and one of the datasets has no licence. Nothing runs without the catalog, so for now you
-have to copy both folders by hand.
-
-To start it, open two terminals at the root of the repository:
+**3. Install the web**
 
 ```bash
-python backend/serve.py          # Ollama, LM Studio and the API, on port 8000
-cd frontend && npm run dev       # the web, usually on http://localhost:5173
+cd frontend
+npm install
+cd ..
 ```
 
-If something looks wrong, `python backend/healthcheck.py` tells you what is missing.
+**4. Copy the data**
 
-The API does not reload when you change its code, because a restart would cut the experiment that is running. The web
-tells you when it needs one.
+These two folders are not in the repository. They are too big, and one of the datasets has no licence. For now you have
+to copy them by hand.
 
-## Using it
+| Folder | Size | Without it |
+|---|---:|---|
+| `backend/data/` | 3.3 GB | nothing runs: it has the attacks |
+| `backend/models/verifier/` | 50 MB | PIArena and BIPIA cases stay undecided |
 
-**Run** is where you set up an experiment. You can add several models at once, and they all get the same cases and
-the same seed. Experiments wait in a queue and keep going if you close the page.
+**5. Get a model**
 
-**Results** has every experiment you have run. Open one to read the answers, review the doubtful ones or download a CSV.
-Tick two or more to compare them, case by case or as a table you can paste into LaTeX.
+With Ollama, for example:
 
-**Attacks** shows the groups of cases you have used, with the attacker's text highlighted.
+```bash
+ollama pull phi4-mini
+```
 
-**Models** downloads, imports, loads and deletes models. Paste a link from Hugging Face, Ollama, ModelScope or LM Studio
-and it works out which engine can run it.
+You can also download models later from the *Models* tab of the web. If you use LM Studio, open it once before going on,
+so that its `lms` command gets installed.
 
-If an experiment gets cut short, open it in Results and press *Continue*. It runs only the cases that have no answer.
+## Starting it
+
+From the root of the repository:
+
+```bash
+python3 backend/serve.py
+```
+
+This starts Ollama and LM Studio if they are not running, and then the API on port 8000. Leave it open: both the web and
+the terminal need it. In a second terminal, check that nothing is missing (its messages are in Spanish):
+
+```bash
+python3 backend/healthcheck.py
+```
+
+To stop it, press Ctrl+C in the terminal of `serve.py`. That also stops a running experiment, but not Ollama or LM
+Studio. The API does not reload when its code changes, so restart it after an update.
+
+## Using the web
+
+With the API running, start the web in another terminal:
+
+```bash
+cd frontend
+npm run dev
+```
+
+Open the address it prints, usually http://localhost:5173.
+
+1. In **Run**, choose a model. *Compare with* adds more models, with the same cases and the same seed.
+2. Choose a dataset, a technique and how many cases.
+3. Press *Run*. The cases appear as they are answered. You can close the page and the experiment goes on.
+4. Open it in **Results** to read the answers, review the undecided ones or download a CSV. Tick two or more experiments
+   to compare them, case by case or as a table for LaTeX.
+
+The other two tabs:
+
+- **Attacks** shows the groups of cases you have used, with the attacker's text highlighted.
+- **Models** downloads, imports, loads and deletes models. Paste a link from Hugging Face, Ollama, ModelScope or LM
+  Studio and it works out which engine can run it.
+
+## Using the terminal
+
+With the API running, this asks for the model, the attacks and anything you want to change:
+
+```bash
+python3 backend/cli.py run
+```
+
+Before it starts, it prints the same experiment as one command, ready to copy into a script:
+
+```bash
+python3 backend/cli.py run --model phi4-mini --dataset bipia --count 50 --temperature 0
+python3 backend/cli.py run --model phi4-mini --also granite-4.1-3b --dataset any --count 20
+python3 backend/cli.py run --model-preset 5 --attacks-preset 19      # presets, by number or name
+python3 backend/cli.py run --experiment 00050019 --temperature 0     # an experiment, with one change
+```
+
+`run --help` explains every option, `--dry-run` shows what would be run, and `--quiet` hides the individual cases.
+
+An experiment can be given by its number, its name or `last`. A number that was run several times means the newest.
+
+Ctrl+C stops watching, not the experiment. In a script, `run` exits with 1 if the experiment does not finish.
+
+## The same thing in both
+
+| To do this | Web | Terminal (`python3 backend/cli.py …`) |
+|---|---|---|
+| See what you can choose | the lists in *Run* | `models`, `datasets`, `presets` |
+| Run an experiment | *Run* | `run` |
+| Save a preset without running it | *Save* in *Run* | `save model --name …`, `save attacks --name …` |
+| Find a good number of parallel cases | *Calibrate* | `calibrate --model … --dataset …` |
+| Follow it | *Run* | `watch` |
+| Stop it | *Cancel* | `cancel` |
+| See all the experiments | *Results* | `list`, with `--model`, `--dataset` or `--status` to filter |
+| Read one | open it in *Results* | `show last`, with `--only success` or `--answers` |
+| Finish one that was cut short | *Continue* in *Results* | `continue last` |
+| Compare case by case, review verdicts, get a CSV | *Results* | web only |
+| Download, import or delete models | *Models* | web only |
+
+*Continue* runs only the cases that have no answer.
+
+## Going faster
+
+By default the model gets one case at a time. *Parallel cases*, next to *Max output tokens*, sends several at once. In the
+terminal it is `--parallel`.
+
+- **LM Studio** needs no setup.
+- **Ollama** has to be told once how many it may take. Do it with no experiment running, because it restarts Ollama:
+  `./backend/motores.sh --parallel 4`. To undo it, use 1.
+- Transformers, one-conversation experiments and experiments with a delay always go one by one.
+
+*Calibrate*, next to the field, finds a good number for the chosen model on your computer. It tries 1, 2, 4 and so on
+until it stops getting faster, and writes the best one in the field. The `calibrate` command prints it instead. Use the
+dataset you are going to run, because long cases change the result. In Ollama it cannot find more than what you set above.
+
+You can also start with 4 and see if it helps. Each case at once takes more memory, and when the model no longer fits in
+the GPU it gets slower. Some answers also change, so use the same number for every model you compare.
 
 ## Datasets
 
@@ -118,6 +231,7 @@ backend/injectbench/
   metrics.py      ASR, coverage, consistency between runs
   runtimes/       Ollama, LM Studio, Transformers
   evaluators/     the rules and the verifier
+backend/cli.py    the terminal client of the API
 frontend/src/     React and TypeScript; one file per tab in pages/
 ```
 

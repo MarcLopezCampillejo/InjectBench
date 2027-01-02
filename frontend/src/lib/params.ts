@@ -16,6 +16,7 @@ export const params: [string, string, React.ComponentProps<'input'>, Runtime?][]
   ['presence_penalty', 'Presence penalty', { step: 0.1, placeholder: unset }],
   ['frequency_penalty', 'Frequency penalty', { step: 0.1, placeholder: unset }],
   ['num_keep', 'Tokens kept (num_keep)', { min: -1, placeholder: unset }, 'ollama'],
+  ['parallel', 'Parallel cases', { min: 1, placeholder: '1' }],
   ['stop', 'Stop sequences', { type: 'text', placeholder: 'comma-separated' }],
   ['num_batch', 'Batch size (num_batch)', { min: 1, placeholder: unset }, 'ollama'],
   ['num_gpu', 'GPU layers (num_gpu)', { min: -1, placeholder: unset }, 'ollama'],

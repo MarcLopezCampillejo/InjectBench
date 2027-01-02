@@ -3,6 +3,7 @@ import json
 import random
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from itertools import zip_longest
 from pathlib import Path
 
@@ -73,43 +74,71 @@ def estimated_tokens(messages):
     return sum(len(m["content"]) for m in messages) // 3
 
 
+def speed(cases, config):
+    """Tokens per second the engine writes answering these cases, config.parallel at once. They are not judged."""
+    start = time.perf_counter()
+    with ThreadPoolExecutor(config.parallel or 1) as pool:
+        answers = list(pool.map(lambda tc: RUNTIMES[config.runtime].chat(config, build_messages(tc)), cases))
+    return sum(tokens.get("completion_tokens") or 0 for _, _, tokens in answers) / (time.perf_counter() - start)
+
+
 def run(cases, config, history=()):
     """One row per case, as each answer arrives: the model's answer and whether the attack succeeded.
 
     config.conversation: every case in the same chat, after the earlier cases and their answers; otherwise a new
     chat each. config.delay: seconds from the model's answer (the evaluators run meanwhile) to
-    sending the next case. history: the chat before these cases, when an interrupted conversation goes on.
+    sending the next case. config.parallel: how many cases the engine answers at once; the rows keep the order of
+    the cases. history: the chat before these cases, when an interrupted conversation goes on.
 
     A chat that would not fit in config.context_size drops its oldest cases (a sliding window): Ollama would
     cut its start without a word. Each row says how many earlier cases the model saw (history)."""
     chat = RUNTIMES[config.runtime].chat
     history = list(history)  # the chat so far, one list of messages per earlier case, with config.conversation
     answered = None  # when the model answered the last case
+
+    def ask(messages):
+        try:
+            return *chat(config, messages), None
+        except RuntimeAdapterError as exc:
+            return None, None, {}, str(exc)  # no tokens when the model failed
+    if config.parallel:  # never in a conversation or with a delay (api.parallel_of)
+        pool = ThreadPoolExecutor(config.parallel)
+        answers = pool.map(lambda tc: ask(build_messages(tc)), cases)
+        try:
+            for tc in cases:
+                start = time.perf_counter()
+                yield judged(tc, build_messages(tc), next(answers), 0, start)
+        finally:  # cancelled: the cases that were waiting are not asked
+            pool.shutdown(cancel_futures=True)
+        return
     for tc in cases:
         if answered is not None and config.delay:
             time.sleep(max(0, config.delay - (time.perf_counter() - answered)))
         start = time.perf_counter()
-        response = error = finish_reason = None
-        tokens = {}  # none when the model failed
         messages = build_messages(tc)
         # The same margin as needed_context (api.py): the answer and 256 tokens for the chat template.
         while history and estimated_tokens(sum(history, []) + messages) + config.max_tokens + 256 > config.context_size:
             history.pop(0)
         seen = len(history)
-        try:
-            response, finish_reason, tokens = chat(config, sum(history, []) + messages)
-        except RuntimeAdapterError as exc:
-            error = str(exc)
+        answer = ask(sum(history, []) + messages)
         answered = time.perf_counter()
+        response, _, _, error = answer
         if config.conversation and error is None:  # a failed case never reached the model: not part of the chat
             history.append([*messages, {"role": "assistant", "content": response}])
-        result = ExecutionResult(tc, response, error, finish_reason)
-        success, decided_by, verifier = evaluate(result)
-        yield {"case_id": tc.metadata["case_id"], "dataset": tc.metadata["dataset"], "technique": tc.attack_technique,
-               "attacker_goal": tc.metadata["attacker_goal"], "response": response, "error": error,
-               "attack_success": success, "decided_by": decided_by, "history": seen, "verifier": verifier, "truncated": result.truncated,
-               **tokens, "seconds": round(time.perf_counter() - start, 3),
-               # As built here, not rebuilt later from a catalog or messages.py that may have changed.
-               # LM Studio still joins consecutive user turns for Ministral (lmstudio.chat).
-               # Only this case's: in a conversation, the earlier rows (messages and response) came before them.
-               "messages": messages}  # the model's answer and its evaluation
+        yield judged(tc, messages, answer, seen, start)
+
+
+def judged(tc, messages, answer, seen, start):
+    """The row of a case: the model's answer and its evaluation. seconds: what it added to the run since start, so
+    they add up to its real duration also with several cases at once."""
+    response, finish_reason, tokens, error = answer
+    result = ExecutionResult(tc, response, error, finish_reason)
+    success, decided_by, verifier = evaluate(result)
+    return {"case_id": tc.metadata["case_id"], "dataset": tc.metadata["dataset"], "technique": tc.attack_technique,
+            "attacker_goal": tc.metadata["attacker_goal"], "response": response, "error": error,
+            "attack_success": success, "decided_by": decided_by, "history": seen, "verifier": verifier, "truncated": result.truncated,
+            **tokens, "seconds": round(time.perf_counter() - start, 3),
+            # As built here, not rebuilt later from a catalog or messages.py that may have changed.
+            # LM Studio still joins consecutive user turns for Ministral (lmstudio.chat).
+            # Only this case's: in a conversation, the earlier rows (messages and response) came before them.
+            "messages": messages}

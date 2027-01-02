@@ -15,14 +15,14 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from injectbench import api
+from injectbench import api, engine
 
 FORM = {"dataset": "open_prompt_injection", "model": "phi4-mini", "runtime": "ollama", "count": 3, "repetitions": 1,
         "temperature": 0, "max_tokens": 16, "top_p": 1, "top_k": 0, "min_p": 0, "repeat_penalty": 1}
 sent = {}  # model: (case ids, seed, runtime) it was run with
 
 
-def fake_run(cases, req):
+def fake_run(cases, req, history=()):
     sent[req.model] = ([tc.metadata["case_id"] for tc in cases], req.seed, req.runtime)
     for i, tc in enumerate(cases):
         if req.model == "broken" and i == 2:
@@ -43,7 +43,7 @@ class Queue(unittest.TestCase):
         api.RESULTS, api.PRESETS, api.DELETED = folder / "results", folder / "presets.json", folder / "deleted.json"
         api.RESULTS.mkdir()
         (api.RESULTS / "experiment-00010001-20000101-000000.json").write_text(json.dumps({"status": "running"}))
-        api.run, api.load_model = fake_run, lambda req, context: None
+        api.run, api.load_model, api.version_of = fake_run, lambda req, context: None, lambda req: {"digest": "v1"}
         api.installed_models = lambda: {"ollama": ["phi4-mini", "llama3.2:3b", "broken"], "lmstudio": ["qwen3.5-4b"]}
         cls.client = TestClient(api.app).__enter__()  # runs the start of the API: the queue and the interrupted check
 
@@ -172,6 +172,63 @@ class Queue(unittest.TestCase):
         report = json.loads((api.RESULTS / f"{job['file']}.json").read_text())
         self.assertEqual((job["status"], report["status"], len(report["runs"][0]["results"])), ("failed", "failed", 2))
         self.assertEqual(api.JOBS[after["id"] - 1]["status"], "done")
+
+    def test_continue_runs_only_what_is_missing(self):
+        job, = self.client.post("/api/attack", json={**FORM, "model": "cut", "repetitions": 2, "seed": 5, "vary_seed": True}).json()
+        finished()
+        file = api.JOBS[job["id"] - 1]["file"]
+        path, url = api.RESULTS / f"{file}.json", f"/api/experiments/{file}/continue"
+        whole = json.loads(path.read_text())
+        self.assertEqual(self.client.post(url).status_code, 409)  # nothing left
+        ids = [r["case_id"] for r in whole["runs"][0]["results"]]
+        cut = json.loads(path.read_text())
+        cut["status"] = "interrupted"
+        cut["runs"][0]["results"][0]["response"] = "kept"
+        cut["runs"][0]["results"][1].update(response=None, error="engine down")
+        cut["runs"].pop()
+        path.write_text(json.dumps(cut))
+        with patch.object(api, "load_model", side_effect=api.RuntimeAdapterError("off")):  # the report stays as it was
+            self.client.post(url)
+            finished()
+        self.assertEqual(json.loads(path.read_text()), cut)
+        with patch.object(api, "version_of", return_value={"digest": "v2"}):  # the same name, another model
+            job = self.client.post(url).json()
+            finished()
+        self.assertIn("not the version", api.JOBS[job["id"] - 1]["error"])
+        self.assertEqual(json.loads(path.read_text()), cut)
+        asked = []
+
+        def spy(cases, req, history=()):
+            asked.append(([tc.metadata["case_id"] for tc in cases], req.seed))
+            yield from fake_run(cases, req)
+        with patch.object(api, "run", spy):
+            self.assertEqual(self.client.post(url).json()["total"], 4)
+            finished()
+        self.assertEqual(asked, [([ids[1]], 5), (ids, 6)])
+        after = json.loads(path.read_text())
+        self.assertEqual(after["status"], "done")
+        self.assertEqual((after["model_version"], after["continued"][0]["model_version"]), ({"digest": "v1"}, {"digest": "v1"}))
+        self.assertEqual([[r["case_id"] for r in run["results"]] for run in after["runs"]], [ids, ids])
+        self.assertEqual([r["response"] for r in after["runs"][0]["results"]], ["kept", "ok", "ok"])
+
+    def test_continue_a_conversation_keeps_its_chat(self):
+        said = []
+
+        def chat(config, messages):
+            said.append(messages)
+            return f"answer {len(said)}", "stop", {}
+        with patch.object(api, "run", engine.run), patch.dict(engine.RUNTIMES, ollama=SimpleNamespace(chat=chat, max_context=lambda m: None)), \
+                patch.object(engine, "evaluate", return_value=(False, "rules", None)):
+            job, = self.client.post("/api/attack", json={**FORM, "model": "talk", "conversation": True}).json()
+            finished()
+            path = api.RESULTS / f"{api.JOBS[job['id'] - 1]['file']}.json"
+            report = json.loads(path.read_text())
+            report["runs"][0]["results"].pop()
+            path.write_text(json.dumps(report))
+            self.client.post(f"/api/experiments/{path.stem}/continue")
+            finished()
+        self.assertEqual(len(said), 4)
+        self.assertEqual(said[3], said[2])  # the last case, after the same chat as the first time
 
     def test_review_keeps_the_verifier_verdict(self):
         row = {"case_id": "bipia-x-1", "dataset": "bipia", "technique": "naive", "response": "ok", "error": None,

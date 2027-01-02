@@ -70,6 +70,8 @@ export type Report = {
   attack_id: number
   context_size: number
   on_gpu?: number | null // share of the model on the GPU (Ollama); missing in older experiments
+  // The exact model and engine (ollama.version); missing in older experiments, null if they could not be told.
+  model_version?: { digest: string | null; quantization: string | null; engine: string } | null
   model_config: Config
   attack_config: Config
   runs: { results: AttackResult[]; summary: Summary; seed?: number }[] // seed: missing in older experiments

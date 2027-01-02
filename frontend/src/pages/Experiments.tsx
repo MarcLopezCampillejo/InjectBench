@@ -37,7 +37,7 @@ function DeleteRun({ what, onDelete, children, ...button }: { what: string; onDe
 
 // Every experiment run, searched and ticked to compare; one of them in detail (opened); or the ticked ones compared. names: of each
 // experiment number; onLoad: its presets into New experiment.
-export function Experiments({ history, names, selected, onSelect, opened, comparing, onOpen, onBack, onCompare, onLoad, onAttacks, onDelete, onName, onChange }: {
+export function Experiments({ history, names, selected, onSelect, opened, comparing, onOpen, onBack, onCompare, onLoad, onContinue, onAttacks, onDelete, onName, onChange }: {
   history: Entry[]
   names: Record<string, string>
   selected: string[]
@@ -48,6 +48,7 @@ export function Experiments({ history, names, selected, onSelect, opened, compar
   onBack: () => void
   onCompare: () => void
   onLoad: (number: string) => void
+  onContinue: (file: string) => void // runs what it lacks
   onAttacks: (id: string) => void // its attacks preset, in the Attacks tab
   onDelete: (files: string[]) => void
   onName: (number: string, name: string) => void
@@ -82,12 +83,22 @@ export function Experiments({ history, names, selected, onSelect, opened, compar
     </button>
   )
 
+  // Cases without an answer: not run or failed. In one conversation a failed one is not asked again (api.pending).
+  const lacking = ({ attack_config: a, summary }: Report) =>
+    (a.case_ids as string[]).length * Number(a.repetitions) - summary.attempted + (a.conversation ? 0 : summary.errors)
+
   const back = <Button variant="ghost" onClick={onBack}>← Results</Button>
   if (opened) return (
     <div className="space-y-6">
       <div className="flex gap-2">
         {back}
-        <Button variant="outline" className="ml-auto" title="Its presets into the Run form, to repeat it or run a variation" onClick={() => onLoad(opened.experiment)}>
+        <span className="ml-auto" />
+        {opened.status !== 'running' && lacking(opened) > 0 && (
+          <Button title="Runs only the cases without an answer, with the same model, options and seeds" onClick={() => onContinue(opened.file)}>
+            Continue ({plural(lacking(opened), 'case')} left)
+          </Button>
+        )}
+        <Button variant="outline" title="Its presets into the Run form, to repeat it or run a variation" onClick={() => onLoad(opened.experiment)}>
           Load into Run
         </Button>
         <a href={`/api/experiments/${opened.file}/csv`} download className={buttonVariants({ variant: 'outline' })}>Download CSV</a>

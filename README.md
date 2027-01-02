@@ -131,6 +131,13 @@ actuó el verificador, `verifier` con su versión, puntuación y banda, también
 con la `seed` que usó esa repetición y su resumen (ASR, cobertura…), y el `status`. Se reescribe tras cada caso (a través de un `.tmp`, así una caída a medias deja la
 copia anterior): mientras corre, `status` es `running`; al acabar, `done`, `cancelled` o `failed`. Si la API se
 cae o se reinicia, al arrancar marca como `interrupted` los que seguían en `running`, con lo que respondieron.
+`model_version` dice qué modelo respondió exactamente, porque un nombre como `phi4-mini` puede cambiar: su huella
+(`digest`: en Ollama, la suya; en LM Studio, el sha256 del `.gguf`; en Transformers, `repo@commit` o el sha256 de los
+pesos), la cuantización y la versión del motor; `null` si no se pudo saber.
+*Continue*, al abrirlo en Results, ejecuta solo los casos sin respuesta (los que faltan y los que dieron error) con el
+mismo modelo, parámetros, contexto y semillas, y los guarda en su sitio en el mismo fichero; `continued` apunta el
+commit de la API y la versión del modelo de cada continuación. Si el modelo ya no es el mismo, no continúa. En modo conversación reconstruye el chat anterior y no repite los que
+dieron error: el chat siguió sin ellos.
 La fecha evita pisar ejecuciones anteriores del mismo experimento. Mientras corre no se puede revisar ni borrar.
 Las escrituras de `presets.json` y las revisiones van de una en una (un lock): dos revisiones a la vez no se
 pisan.
@@ -238,6 +245,7 @@ fijas en `pages/NewExperiment.tsx`; la de modelos es la que tienen descargada Ol
 | `GET /api/hardware` | GPUs NVIDIA (`nvidia-smi`), CPU, RAM y el tamaño de cada modelo descargado |
 | `GET /api/models/details` | Los modelos de cada motor con tamaño, parámetros, cuantización, contexto máximo, capacidades y si está cargado |
 | `POST /api/models/load` | Carga un modelo en memoria (`{runtime, model}`) y descarga los demás; no mientras haya experimentos en la cola |
+| `POST /api/experiments/{file}/continue` | Pone en la cola lo que le falta a un experimento guardado; 409 si no le falta nada o ya está en la cola |
 | `POST /api/models/pull` | Descarga un modelo (`{model}`: su enlace de Hugging Face, Ollama, ModelScope o LM Studio, o un nombre de la biblioteca de Ollama) en el motor que puede ejecutarlo. Hugging Face, según sus ficheros: GGUF en Ollama (LM Studio si está apagado), safetensors en Transformers. ModelScope: solo GGUF, en Ollama. Los de Ollama y LM Studio, cada uno en el suyo. NDJSON con el motor `{runtime}`, los bytes `{done, total}` y al final `{ready}` o `{error}` |
 | `DELETE /api/models/{motor}/{modelo}` | Borra un modelo de su motor y del disco (en Transformers, de una carpeta importada solo quita el enlace). LM Studio no sabe borrar: se eliminan sus ficheros de `~/.lmstudio/models` |
 | `POST /api/models/pick?folder=` | Abre en este PC el diálogo del sistema para elegir un `.gguf` o una carpeta (`zenity`) y devuelve su ruta (`null` si se cancela) |

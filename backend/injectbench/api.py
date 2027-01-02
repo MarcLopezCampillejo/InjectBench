@@ -708,6 +708,44 @@ def delete_model(runtime: Runtime, model: str):
                                  "deleted": datetime.now().strftime("%d/%m/%Y %H:%M"), **origin})
 
 
+def new_job(number, model_id, attack_id, req, total, runs, file=None):
+    """A job of the queue. file: the saved experiment it goes on with; None for a new one, until its first answer."""
+    return {"id": number, "experiment": f"{model_id:04d}{attack_id:04d}", "model_id": model_id, "attack_id": attack_id,
+            "model": req.model, "dataset": req.dataset, "technique": req.technique, "status": "queued", "done": 0,
+            "total": total, "runs": runs, "started": None, "file": file, "error": None, "asr": None, "cancel": False, "rows": []}
+
+
+def pending(cases, results, conversation):
+    """The cases a run still lacks: those not run and those the model failed. In a conversation a failed one stays
+    as it is: the chat went on without it, and asking it now would be another chat."""
+    settled = {r["case_id"] for r in results if r["error"] is None or conversation}
+    return [tc for tc in cases if tc.metadata["case_id"] not in settled]
+
+
+@app.post("/api/experiments/{file}/continue")
+def continue_experiment(file: str):
+    """Queues what a saved experiment lacks (it was cut, or its engine failed), with its same model, options, context
+    and seeds. The answers go to its same file, and the ones it had stay."""
+    with WRITING:
+        report = json.loads(result_path(file).read_text())
+        if any(job["file"] == file and job["status"] in ACTIVE for job in JOBS):
+            raise HTTPException(409, "It is already in the queue")
+        # Not validated again: it was when it was queued. The context is the one it ran with, not the form's "auto".
+        req = AttackRequest.model_construct(**{**report["model_config"], **report["attack_config"], "context_size": report["context_size"]})
+        cases = load_cases(report["attack_config"]["case_ids"])
+        if len(cases) < len(report["attack_config"]["case_ids"]):
+            raise HTTPException(409, "Some of its cases are no longer in the catalog")
+        runs = report["runs"]
+        left = sum(len(pending(cases, r["results"], req.conversation)) for r in runs) + len(cases) * (req.repetitions - len(runs))
+        if not left:
+            raise HTTPException(409, "Nothing left to run: every case has its answer")
+        # Only what is left, as one run: the time left comes from the cases of this job.
+        job = new_job(len(JOBS) + 1, report["model_id"], report["attack_id"], req, left, 1, file)
+        JOBS.append(job)
+        QUEUE.put((job, req, cases))
+        return public(job)
+
+
 @app.post("/api/attack")
 def attack(req: AttackRequest):
     """Queues the experiment of the form, and one more per model in also with the same cases and seed (drawn once
@@ -730,10 +768,7 @@ def attack(req: AttackRequest):
             model_config, attack_config = configs(one, case_ids)
             model_id, attack_id = id_for(saved["models"], model_config), id_for(saved["attacks"], attack_config)
             # shortcut: 4 digits per attacks id, up to 9999 groups; widen both here and in loadExperiment (App.tsx) past that.
-            job = {"id": len(JOBS) + len(queued) + 1, "experiment": f"{model_id:04d}{attack_id:04d}", "model_id": model_id,
-                   "attack_id": attack_id, "model": model, "dataset": req.dataset, "technique": req.technique,
-                   "status": "queued", "done": 0, "total": len(cases) * req.repetitions, "runs": req.repetitions,
-                   "started": None, "file": None, "error": None, "asr": None, "cancel": False, "rows": []}
+            job = new_job(len(JOBS) + len(queued) + 1, model_id, attack_id, one, len(cases) * req.repetitions, req.repetitions)
             if req.experiment_name.strip():
                 set_name(saved, "experiments", job["experiment"], req.experiment_name)
             queued.append((job, one, context_for(one, case_ids)))
@@ -774,31 +809,57 @@ def worker():
             job["status"], job["error"] = "failed", f"{type(exc).__name__}: {exc}"
 
 
+def version_of(req):
+    """The exact model and engine of an experiment, for its report; None if it cannot be told, which stops nothing."""
+    with suppress(RuntimeAdapterError, OSError):
+        return RUNTIMES[req.runtime].version(req.model)
+
+
 def execute(job, req, cases):
-    """Runs one queued experiment, saving it after every case: a cancel, a failure or a crash keeps what was answered."""
-    runs = []
+    """Runs one queued experiment, or what a saved one lacks (job["file"]), saving it after every case: a cancel, a
+    failure or a crash keeps what was answered."""
+    runs, report = [], None
     try:
         job["status"] = "loading"
         on_gpu = load_model(req, req.context_size)
+        version = version_of(req)
         job["status"], job["started"] = "running", time.time()
-        saved = saved_presets()
-        report = {"experiment": job["experiment"], "model_id": job["model_id"], "attack_id": job["attack_id"],
-                  "model_config": saved["models"][str(job["model_id"])],
-                  "attack_config": saved["attacks"][str(job["attack_id"])],
-                  "context_size": req.context_size, "on_gpu": on_gpu,  # on_gpu: speed, never the verdicts
-                  "framework": VERSION, "status": "running", "error": None, "runs": []}
-        # Timestamped: running the same experiment again keeps the earlier results.
-        while (path := RESULTS / f"experiment-{job['experiment']}-{datetime.now():%Y%m%d-%H%M%S}.json").exists():
-            time.sleep(1)  # the same experiment, started in the same second as the last one
+        if job["file"]:
+            path = result_path(job["file"])
+            with WRITING:  # read now, not when it was queued: it may have been reviewed while it waited
+                before = json.loads(path.read_text())
+                began, now = ((v or {}).get("digest") for v in (before.get("model_version"), version))
+                if began and now and began != now:
+                    raise RuntimeAdapterError(f"{req.model} is not the version this experiment began with: run it again whole")
+                report = {**before, "status": "running", "error": None,
+                          "continued": [*before.get("continued", []), {"framework": VERSION, "model_version": version}]}
+                write_json(path, report)
+            runs = report["runs"]
+        else:
+            saved = saved_presets()
+            report = {"experiment": job["experiment"], "model_id": job["model_id"], "attack_id": job["attack_id"],
+                      "model_config": saved["models"][str(job["model_id"])],
+                      "attack_config": saved["attacks"][str(job["attack_id"])],
+                      "context_size": req.context_size, "on_gpu": on_gpu,  # on_gpu: speed, never the verdicts
+                      "framework": VERSION, "model_version": version, "status": "running", "error": None, "runs": []}
+            # Timestamped: running the same experiment again keeps the earlier results.
+            while (path := RESULTS / f"experiment-{job['experiment']}-{datetime.now():%Y%m%d-%H%M%S}.json").exists():
+                time.sleep(1)  # the same experiment, started in the same second as the last one
         # The same cases in the same order every run; the same seed (is it reproducible?) or a new one each run
         # (how much do the answers vary?).
         for i in range(req.repetitions):
             if job["cancel"]:  # also while the model was loading: no case is run
                 break
             seed = req.seed + i if req.vary_seed else req.seed
-            runs.append({"seed": seed, "results": []})
-            for row in run(cases, req.model_copy(update={"seed": seed})):
-                runs[-1]["results"].append(row)
+            if i == len(runs):
+                runs.append({"seed": seed, "results": []})
+            results = runs[i]["results"]
+            rows = {r["case_id"]: r for r in results}
+            chat = [[*r["messages"], {"role": "assistant", "content": r["response"]}]
+                    for r in results if r["error"] is None] if req.conversation else []
+            for row in run(pending(cases, results, req.conversation), req.model_copy(update={"seed": seed}), chat):
+                rows[row["case_id"]] = row  # in the place of its failed answer, if it had one
+                runs[i]["results"] = [rows[tc.metadata["case_id"]] for tc in cases if tc.metadata["case_id"] in rows]
                 job["rows"].append(row)
                 job["done"] += 1
                 save(path, report, runs)
@@ -808,7 +869,7 @@ def execute(job, req, cases):
         job["status"] = "cancelled" if job["cancel"] else "done"
     except Exception as exc:  # an unexpected failure must not lose the answers so far, nor stop the queue
         job["status"], job["error"] = "failed", f"{type(exc).__name__}: {exc}"
-    if job["file"]:  # at least one case answered: the final status
+    if report and job["file"]:  # at least one case answered: the final status
         report["status"], report["error"] = job["status"], job["error"]
         save(path, report, runs)
         job["asr"] = [r["summary"]["asr"] for r in report["runs"]]

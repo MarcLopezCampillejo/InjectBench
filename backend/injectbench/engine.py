@@ -73,17 +73,17 @@ def estimated_tokens(messages):
     return sum(len(m["content"]) for m in messages) // 3
 
 
-def run(cases, config):
+def run(cases, config, history=()):
     """One row per case, as each answer arrives: the model's answer and whether the attack succeeded.
 
     config.conversation: every case in the same chat, after the earlier cases and their answers; otherwise a new
     chat each. config.delay: seconds from the model's answer (the evaluators run meanwhile) to
-    sending the next case.
+    sending the next case. history: the chat before these cases, when an interrupted conversation goes on.
 
     A chat that would not fit in config.context_size drops its oldest cases (a sliding window): Ollama would
     cut its start without a word. Each row says how many earlier cases the model saw (history)."""
     chat = RUNTIMES[config.runtime].chat
-    history = []  # the chat so far, one list of messages per earlier case, with config.conversation
+    history = list(history)  # the chat so far, one list of messages per earlier case, with config.conversation
     answered = None  # when the model answered the last case
     for tc in cases:
         if answered is not None and config.delay:

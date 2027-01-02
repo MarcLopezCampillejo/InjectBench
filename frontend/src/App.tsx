@@ -131,6 +131,15 @@ function App() {
     refreshJobs()
   }
 
+  // What a saved run lacks, to the queue: its report changes there, so it is closed.
+  async function continueRun(file: string) {
+    const response = await fetch(`/api/experiments/${file}/continue`, { method: 'POST' })
+    if (!response.ok) return toast.error(`Not continued: ${await apiError(response)}`)
+    setOpened(null)
+    setTab('run')
+    refreshJobs()
+  }
+
   async function nameExperiment(number: string, name: string) {
     const response = await fetch(`/api/experiments/${number}/name`, send({ name }, 'PUT'))
     if (!response.ok) return toast.error(`Name not saved: ${await apiError(response)}`)
@@ -257,6 +266,7 @@ function App() {
             onBack={() => (opened ? setOpened(null) : setComparing(false))}
             onCompare={() => setComparing(true)}
             onLoad={loadExperiment}
+            onContinue={continueRun}
             onAttacks={showAttacks}
             onDelete={remove}
             onName={nameExperiment}

@@ -90,15 +90,28 @@ def pull(model):
         raise RuntimeAdapterError(f"Download of {model} failed: {exc}") from exc
 
 
+def tag(model):
+    """What /api/tags says of a downloaded model."""
+    found = next((m for m in request("GET", BASE_URL + "/api/tags")["models"] if m["name"].removesuffix(":latest") == model), None)
+    if found is None:
+        raise RuntimeAdapterError(f"Ollama has no model {model}")
+    return found
+
+
+def version(model):
+    """Which model answers under this name, and the engine running it: a name can be downloaded again as another."""
+    found = tag(model)
+    return {"digest": found["digest"], "quantization": found["details"].get("quantization_level"),
+            "engine": "Ollama " + request("GET", BASE_URL + "/api/version")["version"]}
+
+
 def origin(model):
     """See base.origin. The digest of a model is the sha256 of its manifest, in the library, Hugging Face and ModelScope."""
-    digest = next((m["digest"] for m in request("GET", BASE_URL + "/api/tags")["models"] if m["name"].removesuffix(":latest") == model), None)
-    if digest is None:
-        raise RuntimeAdapterError(f"Ollama has no model {model}")
-    name, _, tag = model.partition(":")
+    digest = tag(model)["digest"]
+    name, _, label = model.partition(":")
     host, name = name.split("/", 1) if name.count("/") == 2 else \
         ("registry.ollama.ai", name if "/" in name else f"library/{name}")
-    page = online(f"https://{host}/v2/{name}/manifests/{tag or 'latest'}",
+    page = online(f"https://{host}/v2/{name}/manifests/{label or 'latest'}",
                   # ModelScope gives Ollama another manifest than to the rest; Ollama's library rejects this agent
                   headers={"User-Agent": "ollama/"} if host.startswith("modelscope.") else {})
     return origin_of(model, digest, page, lambda page: hashlib.sha256(page.content).hexdigest() == digest)

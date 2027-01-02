@@ -161,6 +161,13 @@ export function ReportView({ report, name, onName, onChange, onAttacks }: {
             <span className="block">
               {report.attack_config.vary_seed ? `Seeds ${report.runs.map((run) => run.seed).join(', ')}` : `Seed ${report.attack_config.seed}`} · context {report.context_size} tokens{onCpu(report.on_gpu)}
             </span>
+            {report.model_version && (
+              <span className="block" title={report.model_version.digest ?? undefined}>
+                {/* The whole digest in the tooltip */}
+                Model version {[report.model_version.digest?.replace(/[0-9a-f]{40,}/, (hash) => hash.slice(0, 12)) ?? 'unknown',
+                  report.model_version.quantization, report.model_version.engine].filter(Boolean).join(' · ')}
+              </span>
+            )}
             {report.status && report.status !== 'done' && (
               <span className="block text-amber-800">
                 {{ running: 'Still running', cancelled: 'Cancelled', interrupted: 'Interrupted (the API stopped)' }[report.status] ?? `Failed (${report.error})`}:

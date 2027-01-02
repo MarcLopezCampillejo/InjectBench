@@ -1,6 +1,8 @@
 """LM Studio: native chat endpoint (OpenAI format) and its model load/unload/download endpoints."""
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -117,6 +119,20 @@ def import_file(path, name):
 def listed():
     """Every model on disk as lms ls gives it: with its path, publisher/repo/file.gguf."""
     return json.loads(cli("ls", "--json"))
+
+
+def version(model):
+    """See ollama.version. The digest is the sha256 of its .gguf, the one Hugging Face shows for that file."""
+    found = next((m for m in listed() if m["modelKey"] == model), None)
+    # shortcut: no digest for models of LM Studio's own catalog, whose path is not a file; ask lms ls <model> if one is used.
+    path = MODELS / found["path"] if found else None
+    digest = None
+    if path and path.is_file():
+        with open(path, "rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+    engine = re.search(r"(llama\.cpp\S*)\s+✓", cli("runtime", "ls"))  # the one selected for GGUF
+    return {"digest": digest, "quantization": ((found or {}).get("quantization") or {}).get("name"),
+            "engine": "LM Studio" + (f" {engine[1]}" if engine else "")}
 
 
 def origin(model):

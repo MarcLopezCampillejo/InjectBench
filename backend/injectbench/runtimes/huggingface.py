@@ -3,9 +3,11 @@ cannot run (they take GGUF only). One model in memory at a time; 4-bit with bits
 
 torch and transformers are optional (requirements-transformers.txt): imported only when a model is loaded."""
 import gc
+import hashlib
 import json
 import shutil
 import time
+from importlib.metadata import version as installed
 from pathlib import Path
 
 from injectbench.runtimes.base import RuntimeAdapterError, online, origin as origin_of
@@ -136,6 +138,24 @@ def pull(model):
     except Exception as exc:
         raise RuntimeAdapterError(f"Download of {model} failed: {type(exc).__name__}: {exc}") from exc
     yield from ()
+
+
+def version(model):
+    """See ollama.version. The digest is the repo@commit it was downloaded from or, for a folder of the user's, the
+    sha256 of its weights."""
+    # shortcut: of a LoRA, the adapter's weights, not its base's; add those if a base ever changes.
+    path = DIR / model
+    if (path / SOURCE).exists():
+        digest = (path / SOURCE).read_text()
+    else:
+        weights = hashlib.sha256()
+        for file in sorted(path.glob("*.safetensors")):
+            with open(file, "rb") as f:
+                weights.update(hashlib.file_digest(f, "sha256").digest())
+        digest = weights.hexdigest()
+    config = config_of(path)
+    return {"digest": digest, "quantization": config.get("dtype") or config.get("torch_dtype"),
+            "engine": f"Transformers {installed('transformers')}, PyTorch {installed('torch')}"}
 
 
 def origin(model):

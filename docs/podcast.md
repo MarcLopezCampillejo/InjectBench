@@ -543,7 +543,7 @@ salir de la carpeta.
   **shadcn/ui** para los componentes (botones, tarjetas, desplegables, diálogos, pestañas, barras de
   progreso), sobre **Base UI**.
 - **sonner** para los avisos flotantes (*toasts*) y **lucide** para los iconos.
-- Los textos de la web están en inglés; el README y los documentos, en castellano.
+- Los textos de la web y el README están en inglés; los documentos, en castellano.
 
 ### Organización
 

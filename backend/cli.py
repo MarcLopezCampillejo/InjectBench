@@ -6,9 +6,11 @@ The API has to be running (python backend/serve.py). run without options asks fo
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
+import textwrap
 import time
 import urllib.error
 import urllib.request
@@ -54,7 +56,7 @@ OPTIONS = {
         "presence_penalty": "0 turns it off", "frequency_penalty": "0 turns it off",
         "stop": "texts that end the answer, separated by commas",
     },
-    "How the engine runs the model": {
+    "Engine": {
         "num_gpu": "layers on the GPU, Ollama only", "main_gpu": "Ollama only", "num_thread": "CPU threads, Ollama only",
         "num_batch": "Ollama only", "num_keep": "tokens kept when the context is full, Ollama only", "use_mmap": "true or false, Ollama only",
         "eval_batch_size": "LM Studio only", "flash_attention": "true or false, LM Studio only",
@@ -62,10 +64,22 @@ OPTIONS = {
     },
     "Label": {"experiment_name": "name of the experiment, to find it later"},
 }
-COLOURS = {"bold": 1, "dim": 2, "red": 31, "green": 32, "yellow": 33, "cyan": 36}
+COLOURS = {"bold": 1, "dim": 2, "red": 31, "green": 32, "yellow": 33, "cyan": 36, "white": 97, "title": "1;34"}
 # An attack that succeeds is the bad news.
 COLOUR_OF = {"success": "red", "failed": "green", "undecided": "yellow", "error": "yellow", "done": "green", "running": "cyan",
              "loading": "cyan", "queued": "dim", "cancelled": "yellow", "interrupted": "yellow"}
+
+# The title over --help.
+BANNER = r"""
+  _____       _           _   ____                  _
+ |_   _|     (_)         | | |  _ \                | |
+   | |  _ __  _  ___  ___| |_| |_) | ___ _ __   ___| |__
+   | | | '_ \| |/ _ \/ __| __|  _ < / _ \ '_ \ / __| '_ \
+  _| |_| | | | |  __/ (__| |_| |_) |  __/ | | | (__| | | |
+ |_____|_| |_| |\___|\___|\__|____/ \___|_| |_|\___|_| |_|
+            _/ |
+           |__/
+"""
 
 
 def call(path, body=None, method=None):
@@ -441,16 +455,57 @@ def add_options(parser, fields):
                                    help=text + ("" if default is None else f" (default {default})"))
 
 
+RUN_EXAMPLES = f"""
+  {ME} run
+  {ME} run --model phi4-mini --dataset bipia --count 10
+  {ME} run --model phi4-mini --dataset piarena --technique ignore --count 5 --temperature 0 --seed 42
+  {ME} run --model phi4-mini --also granite-4.1-3b --dataset any --count 20 --parallel 4
+  {ME} run --model-preset 5 --attacks-preset 19 --dry-run
+  {ME} run --experiment 00050019 --temperature 0"""
+EXAMPLES = RUN_EXAMPLES + f"""
+  {ME} calibrate --model phi4-mini --dataset bipia
+  {ME} save model --name cold --model phi4-mini --temperature 0
+  {ME} list --model phi --dataset bipia -n 5
+  {ME} show last --only success --answers
+  {ME} continue last"""
+
+
+def flags_text(commands):
+    """The flags of every command for the main help, which works with the API off: run's fields are OPTIONS'."""
+    def flags(title, names):
+        return textwrap.fill(f"{title:<11}{'  '.join(names)}", min(width(), 110), initial_indent="    ", subsequent_indent=" " * 15, break_on_hyphens=False)
+    lines = ["flags of run, calibrate and save:", flags("Saved", ["--model-preset", "--attacks-preset", "--experiment"])]
+    lines += [flags(title, ["--" + name.replace("_", "-") for name in options]) for title, options in OPTIONS.items()]
+    lines += [f"    What each one does: {ME} run --help", "", "what else each command takes:"]
+    for name, command in commands.items():
+        for action in command._actions:
+            if action.dest != "help":
+                what = action.option_strings[0] + ("" if action.nargs == 0 else " X") if action.option_strings else action.dest.upper()
+                text = " · ".join(filter(None, [action.help, ", ".join(action.choices or [])]))
+                lines.append(f"    {name:<11}{what:<14}{text}")
+                name = ""  # once per command
+    return "\n".join(lines)
+
+
+def coloured(text):
+    """The part of the help that argparse does not colour: titles, commands and flags."""
+    for pattern, colour in ((r"(?<!\S)--?[a-z][\w-]*", "cyan"), (r"(?m)^    [A-Za-z]+(?=  )", "green"), (rf"(?<={re.escape(ME)} )\w+", "green"),
+                            (re.escape(ME), "dim"), (r"(?m)^[a-z].*:$", "title")):
+        text = re.sub(pattern, lambda found: paint(found[0], colour), text)
+    return text
+
+
 def main():
     parser = argparse.ArgumentParser(prog=ME, description="Run and read InjectBench experiments. The web shows them too.",
-                                     epilog=f"Start with: {ME} run (it asks), or see every option: {ME} run --help")
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    options = {name: commands.add_parser(name, help=text, description=text, allow_abbrev=False) for name, text in {
+    options = {name: commands.add_parser(name, help=text, description=text, allow_abbrev=False,
+                                         formatter_class=argparse.RawDescriptionHelpFormatter) for name, text in {
         "run": "run an experiment and watch it; without options it asks for them", "calibrate": "find how many parallel cases suit a model here",
         "save": "save a model or attacks preset without running it"}.items()}
     options["run"].add_argument("--dry-run", action="store_true", help="only show what would be run")
     options["run"].add_argument("--quiet", action="store_true", help="only the progress and the result, not every case")
-    options["save"].add_argument("table", choices=["model", "attacks"])
+    options["save"].add_argument("table", choices=["model", "attacks"], help="which half of the options to save")
     options["save"].add_argument("--name", required=True, help="name of the preset")
     commands.add_parser("watch", help="watch what is running and waiting").add_argument("--quiet", action="store_true", help="not every case")
     commands.add_parser("cancel", help="stop an experiment or take it out of the queue").add_argument("experiment", nargs="?", help="its number, if there is more than one")
@@ -458,8 +513,8 @@ def main():
     commands.add_parser("continue", help="run what a saved experiment lacks").add_argument("file", **wanted)
     one = commands.add_parser("list", help="the queue and the saved experiments")
     one.add_argument("--model", help="part of its name")
-    one.add_argument("--dataset", choices=DATASETS)
-    one.add_argument("--status", choices=["done", "running", "cancelled", "failed", "interrupted"])
+    one.add_argument("--dataset", choices=DATASETS, help="only this one")
+    one.add_argument("--status", choices=["done", "running", "cancelled", "failed", "interrupted"], help="only these")
     one.add_argument("-n", type=int, default=20, dest="number", help="how many, 0 for all (default 20)")
     one = commands.add_parser("show", help="a saved experiment, case by case")
     one.add_argument("file", nargs="?", default="last", **wanted)
@@ -467,6 +522,10 @@ def main():
     one.add_argument("--answers", action="store_true", help="the attacker's goal and the whole answer of each case")
     for name, text in (("presets", "the saved presets"), ("models", "the models you can run"), ("datasets", "the datasets and their techniques")):
         commands.add_parser(name, help=text)
+    parser.epilog = coloured(f"{flags_text(commands.choices)}\n\nexamples:{EXAMPLES}")
+    options["run"].epilog = coloured(f"examples:{RUN_EXAMPLES}")
+    if sys.argv[1:] in (["-h"], ["--help"]) and sys.stdout.isatty() and width() >= max(map(len, BANNER.splitlines())):  # narrower, it would wrap
+        print(paint(BANNER, "white"))
     fields = {}
     if sys.argv[1:2] and sys.argv[1] in options:  # the fields come from the API: a new parameter is here too
         fields = call("/openapi.json")["components"]["schemas"]["AttackRequest"]["properties"]
